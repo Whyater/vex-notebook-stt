@@ -550,6 +550,42 @@ def serve(
     run_api(host=host, port=port, parent_pid=parent_pid)
 
 
+@app.command("app")
+def launch_app(
+    port: int = typer.Option(8756, help="Port to serve on."),
+    no_browser: bool = typer.Option(False, "--no-browser", help="Don't open a window."),
+):
+    """Start the engine and open the notebook interface.
+
+    This is the front end on Windows and Linux. macOS has a native app, but this works
+    there too if you'd rather use it.
+    """
+    import threading
+    import time
+    import webbrowser
+
+    from .api import run as run_api
+
+    url = f"http://127.0.0.1:{port}/"
+    if not no_browser:
+        def open_when_ready():
+            import urllib.request
+
+            for _ in range(80):
+                try:
+                    urllib.request.urlopen(f"{url}health", timeout=1).read()
+                    webbrowser.open(url)
+                    return
+                except Exception:
+                    time.sleep(0.25)
+
+        threading.Thread(target=open_when_ready, daemon=True).start()
+
+    console.print(f"VEX Notebook is running at [bold]{url}[/bold]")
+    console.print("[dim]Leave this window open while you use it. Ctrl+C to quit.[/dim]")
+    run_api(host="127.0.0.1", port=port)
+
+
 @app.command("gc")
 def gc(db: Optional[str] = typer.Option(None, help="Path to the shared SQLite database.")):
     """Sweep expired retained audio files."""

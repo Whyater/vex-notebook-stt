@@ -1,0 +1,647 @@
+"use strict";
+// Talks to the same localhost engine the macOS app uses, so both stay in step.
+
+const api = {
+  async get(path) {
+    const r = await fetch(path);
+    if (!r.ok) throw new Error(`${r.status}`);
+    return r.json();
+  },
+  async send(path, method, body) {
+    const r = await fetch(path, {
+      method,
+      headers: body ? { "Content-Type": "application/json" } : undefined,
+      body: body ? JSON.stringify(body) : undefined,
+    });
+    if (!r.ok) {
+      let detail = `${r.status}`;
+      try { detail = (await r.json()).detail || detail; } catch (_) {}
+      const err = new Error(detail);
+      err.status = r.status;
+      throw err;
+    }
+    return r.json();
+  },
+};
+
+const state = {
+  sessions: [], speakers: [], selectedId: null, detail: null,
+  recording: { phase: "idle" }, enrollment: { active: false, processing: false },
+  tab: "draft", search: "", busyStarting: false, busyStopping: false,
+  recStartedAt: null, llm: null,
+};
+
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) =>
+  ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+function clock(seconds) {
+  const s = Math.max(0, Math.floor(seconds));
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+}
+function when(iso) {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (isNaN(d)) return "";
+  return d.toLocaleString(undefined,
+    { month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit" });
+}
+function toast(message) {
+  const root = $("toast-root");
+  root.innerHTML = `<div class="toast">${esc(message)}</div>`;
+  setTimeout(() => { root.innerHTML = ""; }, 3200);
+}
+
+// ---------------------------------------------------------------- data
+
+async function refresh() {
+  try {
+    const health = await api.get("/health");
+    if (health.status !== "ok") { renderEngineProblem(health.detail); return; }
+  } catch (_) { renderEngineProblem(null); return; }
+
+  await refreshLive();
+  try {
+    state.sessions = await api.get("/sessions");
+    state.speakers = await api.get("/speakers");
+    state.llm = await api.get("/llm/status");
+  } catch (_) { /* transient; the next tick retries */ }
+
+  if (!state.sessions.some((s) => s.id === state.selectedId)) {
+    state.selectedId = state.sessions.length ? state.sessions[0].id : null;
+  }
+  await loadDetail();
+  render();
+}
+
+async function refreshLive() {
+  try {
+    const rec = await api.get("/recording/status");
+    if (rec.warnings && rec.warnings.length) {
+      toast(rec.warnings.join(" "));
+      await api.send("/recording/clear-warnings", "POST");
+    }
+    if (rec.error) {
+      toast(rec.error);
+      state.recording = await api.send("/recording/acknowledge", "POST");
+    } else {
+      if (rec.last_finished_session) {
+        state.selectedId = rec.last_finished_session;
+        await api.send("/recording/acknowledge", "POST");
+      }
+      state.recording = rec;
+    }
+    // Anchor the timer locally so it ticks smoothly between polls.
+    if (rec.phase === "recording") {
+      const implied = Date.now() - rec.elapsed_seconds * 1000;
+      if (!state.recStartedAt || Math.abs(state.recStartedAt - implied) > 1500) {
+        state.recStartedAt = implied;
+      }
+    } else {
+      state.recStartedAt = null;
+    }
+    state.enrollment = await api.get("/enrollment/status");
+  } catch (_) { /* engine busy or restarting */ }
+}
+
+async function loadDetail() {
+  if (!state.selectedId) { state.detail = null; return; }
+  try { state.detail = await api.get(`/sessions/${state.selectedId}`); }
+  catch (_) { state.detail = null; }
+}
+
+// ---------------------------------------------------------------- render
+
+function render() {
+  renderRecordButton();
+  renderNav();
+  renderContent();
+}
+
+function renderRecordButton() {
+  const slot = $("record-slot");
+  const r = state.recording;
+  if (state.busyStarting) {
+    slot.innerHTML = `<span class="status-chip"><span class="spin"></span>Starting…</span>`;
+  } else if (state.busyStopping || r.phase === "processing") {
+    slot.innerHTML = `<span class="status-chip"><span class="spin"></span>Processing…</span>`;
+  } else if (r.phase === "recording") {
+    const secs = state.recStartedAt ? (Date.now() - state.recStartedAt) / 1000 : 0;
+    slot.innerHTML = `<button class="btn rec" id="stop-btn">&#9632;
+      <span class="mono-time">${clock(secs)}</span> Stop</button>`;
+    $("stop-btn").onclick = stopRecording;
+  } else {
+    const off = state.enrollment.active ? "disabled" : "";
+    slot.innerHTML = `<button class="btn accent" id="rec-btn" ${off}>&#9679; Record</button>`;
+    const b = $("rec-btn");
+    if (b) b.onclick = () => newRecordingDialog();
+  }
+}
+
+function renderNav() {
+  const q = state.search.trim().toLowerCase();
+  const shown = state.sessions.filter(
+    (s) => !q || (s.title || "Untitled session").toLowerCase().includes(q));
+
+  $("session-list").innerHTML = shown.length
+    ? shown.map((s) => {
+        const live = state.recording.session_id === s.id;
+        const isRec = live && state.recording.phase === "recording";
+        const isProc = live && (state.recording.phase === "processing" || state.busyStopping);
+        let meta;
+        if (isRec) meta = `<span class="dot rec"></span>Recording…`;
+        else if (isProc) meta = "Processing…";
+        else if (s.status === "no_speech") meta = `${when(s.started_at)} &middot; no speech`;
+        else if (s.status === "error") meta = `${when(s.started_at)} &middot; didn't finish`;
+        else meta = `${when(s.started_at)} &middot; ${s.segment_count} line${s.segment_count === 1 ? "" : "s"}`;
+        return `<button class="nav-item ${s.id === state.selectedId ? "selected" : ""}"
+                  data-session="${s.id}">
+                  <div class="title">${esc(s.title || "Untitled session")}</div>
+                  <div class="meta">${meta}</div></button>`;
+      }).join("")
+    : `<div class="empty-note">${q ? "No matches" : "No sessions yet"}</div>`;
+
+  $("session-list").querySelectorAll("[data-session]").forEach((el) => {
+    el.onclick = async () => {
+      state.selectedId = Number(el.dataset.session);
+      await loadDetail(); render();
+    };
+    el.oncontextmenu = (e) => {
+      e.preventDefault();
+      contextMenu(e, [{
+        label: "Delete session…", danger: true,
+        action: () => confirmDelete(Number(el.dataset.session)),
+      }]);
+    };
+  });
+
+  $("speaker-list").innerHTML = state.speakers.length
+    ? state.speakers.map((s) => `<button class="nav-item" data-speaker="${esc(s.name)}">
+         <div class="title">${s.active ? "" : "<span style='opacity:.55'>"}${esc(s.name)}${s.active ? "" : "</span>"}</div>
+       </button>`).join("")
+    : `<div class="empty-note">No voices enrolled</div>`;
+
+  $("speaker-list").querySelectorAll("[data-speaker]").forEach((el) => {
+    const name = el.dataset.speaker;
+    const open = (e) => {
+      e.preventDefault();
+      contextMenu(e, [
+        { label: `Reinforce ${name}'s voice…`, action: () => enrollDialog(name) },
+        { label: "Voice conditions…", action: () => variantsDialog(name) },
+      ]);
+    };
+    el.onclick = open;
+    el.oncontextmenu = open;
+  });
+}
+
+function renderEngineProblem(detail) {
+  $("content").innerHTML = `<div class="placeholder">
+     <div class="glyph">&#9888;</div>
+     <h2>Engine unavailable</h2>
+     <p>${esc(detail || "The transcription engine isn't responding.")}</p>
+   </div>`;
+}
+
+function renderContent() {
+  const c = $("content");
+  const r = state.recording;
+
+  if (r.phase === "recording" && r.session_id === state.selectedId) {
+    const secs = state.recStartedAt ? (Date.now() - state.recStartedAt) / 1000 : 0;
+    c.innerHTML = `<div class="placeholder">
+        <div class="glyph">&#127908;</div>
+        <div class="clock" style="font-size:44px;font-weight:300">${clock(secs)}</div>
+        <h2>${esc(r.title || "Recording")}</h2>
+        <p>Talk normally — everything is being captured. Press Stop when you're done and
+           the notebook draft gets written automatically.</p>
+      </div>`;
+    return;
+  }
+  if (r.phase === "processing" && r.session_id === state.selectedId) {
+    c.innerHTML = `<div class="placeholder">
+        <div class="spin" style="width:28px;height:28px;border-width:3px"></div>
+        <h2>Writing up this session</h2>
+        <p>${esc(r.detail || "Transcribing and drafting…")}</p>
+      </div>`;
+    return;
+  }
+  if (!state.detail) {
+    c.innerHTML = state.sessions.length
+      ? `<div class="placeholder"><div class="glyph">&#128220;</div>
+           <h2>No session selected</h2><p>Choose a session on the left.</p></div>`
+      : `<div class="placeholder"><div class="glyph">&#127908;</div>
+           <h2>No sessions yet</h2><p>Press Record to capture your first build session.</p></div>`;
+    return;
+  }
+
+  const d = state.detail, s = d.session;
+  const bits = [when(s.started_at)];
+  if (s.status === "error") bits.push("didn't finish");
+  if (s.status === "no_speech") bits.push("no speech detected");
+  if (d.segments.length) bits.push(`${d.segments.length} line${d.segments.length === 1 ? "" : "s"}`);
+  if (d.duration_ms) bits.push(clock(d.duration_ms / 1000));
+
+  c.innerHTML = `
+    <div class="content-head">
+      <h1>${esc(s.title || "Untitled session")}</h1>
+      <div class="subtitle">${bits.filter(Boolean).join(" &nbsp;·&nbsp; ")}</div>
+    </div>
+    <div class="pivot">
+      <button data-tab="draft" class="${state.tab === "draft" ? "active" : ""}">Notebook draft</button>
+      <button data-tab="transcript" class="${state.tab === "transcript" ? "active" : ""}">Transcript</button>
+    </div>
+    <div class="divider"></div>
+    <div class="pane"><div class="pane-inner">${
+      state.tab === "draft" ? draftHtml(d) : transcriptHtml(d)
+    }</div></div>`;
+
+  c.querySelectorAll("[data-tab]").forEach((el) => {
+    el.onclick = () => { state.tab = el.dataset.tab; renderContent(); };
+  });
+  const copy = $("copy-btn");
+  if (copy) copy.onclick = () => copyDraft(d);
+  const exp = $("export-btn");
+  if (exp) exp.onclick = () => exportDraft(d);
+  const copyT = $("copy-transcript");
+  if (copyT) copyT.onclick = () => {
+    navigator.clipboard.writeText(transcriptText(d)).then(() => toast("Transcript copied"));
+  };
+}
+
+const SECTIONS = [
+  ["attendees", "Attendees", "&#128101;"],
+  ["problem_goal", "Problem / goal", "&#127919;"],
+  ["design_decisions", "Design decisions", "&#128161;"],
+  ["build_testing_steps", "Build &amp; testing steps", "&#128295;"],
+  ["results_observations", "Results &amp; observations", "&#128200;"],
+  ["next_steps_actions", "Next steps", "&#10145;"],
+];
+
+function draftHtml(d) {
+  if (!d.notebook_entry) {
+    return d.session.status === "no_speech"
+      ? `<div class="placeholder" style="padding:60px 0">
+           <div class="glyph">&#128263;</div><h2>No speech detected</h2>
+           <p>Nothing audible was captured, so no draft was written. Check the microphone
+              and try again.</p></div>`
+      : `<div class="placeholder" style="padding:60px 0">
+           <div class="glyph">&#128220;</div><h2>No draft yet</h2>
+           <p>A draft is written once the session finishes processing.</p></div>`;
+  }
+  const e = d.notebook_entry;
+  const llm = (e.source || "").startsWith("llm");
+  const banner = `<div class="banner">
+      <div class="icon">${llm ? "&#10024;" : "&#9888;"}</div>
+      <div><div class="head">${llm ? "AI-structured draft" : "Rule-based draft — needs editing"}</div>
+      <div class="sub">${llm
+        ? "Written by the local language model. Worth a quick read against the transcript."
+        : "No local language model was running, so this only groups raw sentences by keyword."}</div></div>
+    </div>`;
+  const body = SECTIONS.filter(([k]) => e[k]).map(([k, label, glyph]) =>
+    `<div class="section"><h3><span>${glyph}</span>${label}</h3><p>${esc(e[k])}</p></div>`).join("");
+  return banner + body + `<div class="actions">
+      <button class="btn accent" id="copy-btn">Copy draft for notebook</button>
+      <button class="btn" id="export-btn">Export…</button></div>`;
+}
+
+function transcriptHtml(d) {
+  if (!d.segments.length) {
+    return `<div class="placeholder" style="padding:60px 0">
+       <div class="glyph">&#128266;</div><h2>No transcript</h2>
+       <p>No speech was transcribed for this session.</p></div>`;
+  }
+  const unknown = d.segments.filter((s) => !s.speaker_label || s.speaker_label === "Unknown").length;
+  const notice = unknown
+    ? `<div class="banner"><div class="icon">&#128100;</div><div>
+         <div class="head">${unknown} of ${d.segments.length} lines aren't attributed</div>
+         <div class="sub">Enroll everyone who speaks during builds and future sessions
+           name them automatically.</div></div></div>` : "";
+  const lines = d.segments.map((seg) => {
+    const conf = seg.confidence != null
+      ? `<span class="conf ${seg.confidence < 0.7 ? "low" : ""}">${Math.round(seg.confidence * 100)}%</span>` : "";
+    const who = seg.speaker_label || (seg.speaker_id ? `Speaker ${seg.speaker_id}` : "Unknown");
+    return `<div class="line"><div class="tc">${clock(seg.start_ms / 1000)}</div>
+       <div><div class="who">${esc(who)}${conf}</div>
+       <div class="said">${esc(seg.text)}</div></div></div>`;
+  }).join("");
+  return notice + lines +
+    `<div class="actions"><button class="btn" id="copy-transcript">Copy full transcript</button></div>`;
+}
+
+function draftText(d) {
+  const e = d.notebook_entry;
+  return SECTIONS.filter(([k]) => e[k])
+    .map(([k, label]) => `${label.replace("&amp;", "&")}\n${e[k]}`).join("\n\n");
+}
+function transcriptText(d) {
+  return d.segments.map((s) =>
+    `[${clock(s.start_ms / 1000)}] ${s.speaker_label || "Unknown"}: ${s.text}`).join("\n");
+}
+function copyDraft(d) {
+  navigator.clipboard.writeText(draftText(d)).then(() => toast("Draft copied to clipboard"));
+}
+function exportDraft(d) {
+  const e = d.notebook_entry;
+  const title = d.session.title || "Build session";
+  const date = (d.session.started_at || "").slice(0, 10);
+  let md = `# ${title}\n\n*${date}*\n`;
+  for (const [k, label] of SECTIONS) {
+    if (e[k]) md += `\n## ${label.replace("&amp;", "&")}\n\n${e[k]}\n`;
+  }
+  const url = URL.createObjectURL(new Blob([md], { type: "text/markdown" }));
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `${title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "session"}.md`;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+// ---------------------------------------------------------------- dialogs
+
+function closeDialog() { $("dialog-root").innerHTML = ""; }
+
+function dialog(html, onMount) {
+  $("dialog-root").innerHTML = `<div class="scrim"><div class="dialog">${html}</div></div>`;
+  const scrim = document.querySelector(".scrim");
+  scrim.onclick = (e) => { if (e.target === scrim) closeDialog(); };
+  if (onMount) onMount();
+}
+
+function newRecordingDialog() {
+  dialog(`<div class="body">
+      <h2>New recording</h2>
+      <div class="desc">Give the session a name so it's easy to find later.</div>
+      <label class="field"><span class="lbl">Session name</span>
+        <input type="text" id="rec-title" placeholder="Drivetrain gear ratio test"></label>
+      ${state.speakers.length ? "" :
+        `<div class="hint">No voices are enrolled yet, so lines will show as “Unknown.”</div>`}
+    </div>
+    <div class="foot">
+      <button class="btn" id="cancel">Cancel</button>
+      <button class="btn accent" id="go">Start recording</button>
+    </div>`, () => {
+    const input = $("rec-title");
+    input.focus();
+    const go = async () => {
+      const title = input.value.trim();
+      closeDialog();
+      state.busyStarting = true; renderRecordButton();
+      try {
+        state.recording = await api.send("/recording/start", "POST", { title: title || null });
+        state.recStartedAt = Date.now();
+      } catch (err) {
+        if (err.status === 409) stuckSessionDialog(title);
+        else toast(`Couldn't start recording. ${err.message}`);
+      } finally {
+        state.busyStarting = false;
+        await refresh();
+      }
+    };
+    $("go").onclick = go;
+    $("cancel").onclick = closeDialog;
+    input.onkeydown = (e) => { if (e.key === "Enter") go(); };
+  });
+}
+
+function stuckSessionDialog(title) {
+  dialog(`<div class="body">
+      <h2>A session is still open</h2>
+      <div class="desc">An earlier session is still marked as recording, so a new one can't
+        start. This usually means a previous recording was interrupted.</div>
+    </div>
+    <div class="foot">
+      <button class="btn" id="cancel">Cancel</button>
+      <button class="btn accent" id="go">Clear it and record</button>
+    </div>`, () => {
+    $("cancel").onclick = closeDialog;
+    $("go").onclick = async () => {
+      closeDialog();
+      try {
+        await api.send("/sessions/repair", "POST");
+        state.recording = await api.send("/recording/start", "POST", { title: title || null });
+        state.recStartedAt = Date.now();
+      } catch (err) { toast(`Couldn't clear it. ${err.message}`); }
+      await refresh();
+    };
+  });
+}
+
+async function stopRecording() {
+  if (state.busyStopping) return;
+  state.busyStopping = true; renderRecordButton();
+  try { state.recording = await api.send("/recording/stop", "POST"); }
+  catch (err) { toast(`Couldn't stop recording. ${err.message}`); }
+  finally { state.busyStopping = false; state.recStartedAt = null; await refresh(); }
+}
+
+const CONDITIONS = [
+  ["default", "Normal", "How they usually sound in the shop."],
+  ["sick", "Unwell", "Cold, sore throat, congested."],
+  ["whisper", "Quiet / whispering", "Talking low across a noisy bay."],
+  ["loud", "Raised voice", "Calling out over machinery or a match."],
+  ["headset", "Different mic", "Headset or a second microphone."],
+];
+
+function enrollDialog(existing) {
+  const reinforcing = Boolean(existing);
+  dialog(`<div class="body">
+      <h2>${reinforcing ? "Reinforce a voice" : "Enroll a voice"}</h2>
+      <div class="desc">${reinforcing
+        ? "Add how someone sounds today, without disturbing their usual profile."
+        : "Teach the notebook who's who, so transcripts get named automatically."}</div>
+      ${reinforcing
+        ? `<label class="field"><span class="lbl">Person</span>
+             <input type="text" id="who" value="${esc(existing)}" disabled></label>
+           <label class="field"><span class="lbl">How do they sound right now?</span>
+             <select id="cond">${CONDITIONS.map(([id, t]) =>
+               `<option value="${id}"${id === "sick" ? " selected" : ""}>${t}</option>`).join("")}</select>
+           </label><div class="hint" id="cond-hint"></div>`
+        : `<label class="field"><span class="lbl">Name</span>
+             <input type="text" id="who" placeholder="Abyan"></label>`}
+      <div class="hint" style="margin-top:12px">Have them talk for about fifteen seconds,
+        the way they normally would in the shop.</div>
+    </div>
+    <div class="foot">
+      <button class="btn" id="cancel">Cancel</button>
+      <button class="btn accent" id="go">Start</button>
+    </div>`, () => {
+    const cond = $("cond");
+    const hint = $("cond-hint");
+    const sync = () => {
+      if (!cond || !hint) return;
+      hint.textContent = (CONDITIONS.find((c) => c[0] === cond.value) || [])[2] || "";
+    };
+    if (cond) { cond.onchange = sync; sync(); }
+    if (!reinforcing) $("who").focus();
+    $("cancel").onclick = closeDialog;
+    $("go").onclick = async () => {
+      const name = reinforcing ? existing : $("who").value.trim();
+      if (!name) return;
+      const label = cond ? cond.value : "default";
+      try {
+        state.enrollment = await api.send("/enrollment/start", "POST", { name, label });
+        enrollRecordingDialog(name);
+      } catch (err) { toast(`Couldn't start. ${err.message}`); }
+    };
+  });
+}
+
+function enrollRecordingDialog(name) {
+  const paint = () => {
+    const e = state.enrollment;
+    if (e.processing) {
+      dialog(`<div class="body"><h2>Building the voice profile…</h2>
+        <div class="rec-live"><span class="spin" style="width:26px;height:26px"></span></div></div>`);
+      return;
+    }
+    if (!e.active) { closeDialog(); refresh(); return; }
+    dialog(`<div class="body">
+        <h2>Listening to ${esc(name)}</h2>
+        <div class="rec-live"><div class="clock">${clock(e.elapsed_seconds)}</div></div>
+        <div class="desc" style="text-align:center;margin-top:8px">Keep talking…</div>
+      </div>
+      <div class="foot">
+        <button class="btn" id="cancel">Cancel</button>
+        <button class="btn accent" id="done">Done</button>
+      </div>`, () => {
+      $("cancel").onclick = async () => {
+        closeDialog();
+        await api.send("/enrollment/cancel", "POST").catch(() => {});
+        await refresh();
+      };
+      $("done").onclick = async () => {
+        try { state.enrollment = await api.send("/enrollment/stop", "POST"); }
+        catch (err) { toast(err.message); }
+        paint();
+      };
+    });
+  };
+  paint();
+  const tick = setInterval(async () => {
+    const before = JSON.stringify(state.enrollment);
+    try { state.enrollment = await api.get("/enrollment/status"); } catch (_) {}
+    if (state.enrollment.error) {
+      clearInterval(tick); closeDialog();
+      toast(state.enrollment.error);
+      await api.send("/enrollment/acknowledge", "POST").catch(() => {});
+      await refresh(); return;
+    }
+    if (!state.enrollment.active && !state.enrollment.processing) {
+      clearInterval(tick); closeDialog(); toast("Voice profile saved"); await refresh(); return;
+    }
+    if (JSON.stringify(state.enrollment) !== before) paint();
+  }, 500);
+}
+
+async function variantsDialog(name) {
+  let rows = [];
+  try { rows = await api.get(`/speakers/${encodeURIComponent(name)}/variants`); }
+  catch (_) { toast("Couldn't load voice conditions"); return; }
+  const label = (id) => (CONDITIONS.find((c) => c[0] === id) || [id, id])[1];
+  dialog(`<div class="body">
+      <h2>${esc(name)}'s voice</h2>
+      <div class="desc">Each condition is matched separately, so an unwell or whispered
+        voice doesn't blur the normal one.</div>
+      ${rows.map((v) => `<div style="display:flex;align-items:center;gap:10px;padding:7px 0">
+          <div style="flex:1"><strong>${esc(label(v.label))}</strong>
+            <div class="hint" style="margin:0">${v.sample_count} sample${v.sample_count === 1 ? "" : "s"}</div></div>
+          ${v.label === "default" ? "" :
+            `<button class="btn" data-forget="${esc(v.label)}">Remove</button>`}
+        </div>`).join("")}
+    </div>
+    <div class="foot">
+      <button class="btn" id="add">Add a condition…</button>
+      <button class="btn accent" id="close">Close</button>
+    </div>`, () => {
+    $("close").onclick = closeDialog;
+    $("add").onclick = () => enrollDialog(name);
+    document.querySelectorAll("[data-forget]").forEach((b) => {
+      b.onclick = async () => {
+        await api.send(
+          `/speakers/${encodeURIComponent(name)}/variants/${encodeURIComponent(b.dataset.forget)}`,
+          "DELETE").catch((e) => toast(e.message));
+        variantsDialog(name);
+      };
+    });
+  });
+}
+
+function confirmDelete(id) {
+  const s = state.sessions.find((x) => x.id === id);
+  dialog(`<div class="body">
+      <h2>Delete “${esc(s ? s.title || "Untitled session" : "")}”?</h2>
+      <div class="desc">This removes the transcript and notebook draft for good.</div>
+    </div>
+    <div class="foot">
+      <button class="btn" id="cancel">Cancel</button>
+      <button class="btn danger" id="go">Delete session</button>
+    </div>`, () => {
+    $("cancel").onclick = closeDialog;
+    $("go").onclick = async () => {
+      closeDialog();
+      try { await api.send(`/sessions/${id}`, "DELETE"); }
+      catch (err) { toast(err.message); }
+      if (state.selectedId === id) state.selectedId = null;
+      await refresh();
+    };
+  });
+}
+
+function contextMenu(event, items) {
+  const root = document.createElement("div");
+  root.className = "ctx";
+  root.style.left = `${event.clientX}px`;
+  root.style.top = `${event.clientY}px`;
+  root.innerHTML = items.map((it, i) =>
+    `<button data-i="${i}" class="${it.danger ? "danger" : ""}">${esc(it.label)}</button>`).join("");
+  document.body.appendChild(root);
+
+  // Keep the menu on screen while the press is inside it: dismissing on mousedown
+  // removes the button before its click event can fire, so nothing would happen.
+  const away = (e) => {
+    if (e && root.contains(e.target)) return;
+    root.remove();
+    document.removeEventListener("mousedown", away);
+  };
+  setTimeout(() => document.addEventListener("mousedown", away), 0);
+
+  root.querySelectorAll("[data-i]").forEach((b) => {
+    b.onclick = () => { away(); items[Number(b.dataset.i)].action(); };
+  });
+
+  // Keep it inside the window when opened near an edge.
+  const box = root.getBoundingClientRect();
+  if (box.right > window.innerWidth - 8) {
+    root.style.left = `${Math.max(8, window.innerWidth - box.width - 8)}px`;
+  }
+  if (box.bottom > window.innerHeight - 8) {
+    root.style.top = `${Math.max(8, window.innerHeight - box.height - 8)}px`;
+  }
+}
+
+// ---------------------------------------------------------------- boot
+
+$("search").oninput = (e) => { state.search = e.target.value; renderNav(); };
+$("enroll-btn").onclick = () => enrollDialog(null);
+document.addEventListener("keydown", (e) => {
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "n") {
+    e.preventDefault();
+    if (state.recording.phase === "idle" && !state.enrollment.active) newRecordingDialog();
+  }
+  if (e.key === "Escape") closeDialog();
+});
+
+// The clock ticks locally; polling only reconciles with the engine.
+setInterval(() => {
+  if (state.recording.phase === "recording") { renderRecordButton(); renderContent(); }
+}, 250);
+setInterval(async () => {
+  const busy = state.recording.phase !== "idle" || state.enrollment.active;
+  await refreshLive();
+  if (!busy) return;
+  render();
+}, 1000);
+setInterval(refresh, 8000);
+
+refresh();

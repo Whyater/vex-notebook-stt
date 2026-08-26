@@ -4,7 +4,10 @@ from contextlib import asynccontextmanager
 from dataclasses import asdict
 from typing import Optional
 
+from pathlib import Path
+
 from fastapi import FastAPI, HTTPException
+from fastapi.responses import FileResponse
 from pydantic import BaseModel
 from fastapi.middleware.cors import CORSMiddleware
 
@@ -46,6 +49,26 @@ app.add_middleware(
 def _db() -> Database:
     cfg = Config.load()
     return Database(cfg.db_path)
+
+
+# ---- web UI (the Windows/Linux front end; macOS has a native app) ----
+
+_WEB_DIR = Path(__file__).parent / "web"
+
+
+@app.get("/app/{asset}")
+def web_asset(asset: str):
+    """Serve the bundled UI. Names are matched against a fixed set rather than
+    joined onto a path, so a crafted request can't walk out of the directory."""
+    allowed = {"app.js": "text/javascript", "index.html": "text/html"}
+    if asset not in allowed:
+        raise HTTPException(status_code=404, detail="Not found")
+    return FileResponse(_WEB_DIR / asset, media_type=allowed[asset])
+
+
+@app.get("/")
+def web_index():
+    return FileResponse(_WEB_DIR / "index.html", media_type="text/html")
 
 
 @app.get("/health")

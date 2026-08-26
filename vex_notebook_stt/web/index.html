@@ -1,0 +1,267 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>VEX Notebook</title>
+<style>
+/* Windows 11 Fluent-ish. No web fonts or CDNs: this must work with no internet. */
+:root {
+  --accent: #0067c0;
+  --accent-hover: #0078d4;
+  --accent-text: #ffffff;
+  --bg: #f3f3f3;
+  --layer: #ffffff;
+  --layer-alt: #fbfbfb;
+  --card: rgba(255,255,255,0.7);
+  --stroke: rgba(0,0,0,0.0578);
+  --stroke-strong: rgba(0,0,0,0.16);
+  --text: #1b1b1b;
+  --text-secondary: #5d5d5d;
+  --text-tertiary: #8a8a8a;
+  --danger: #c42b1c;
+  --warn: #9d5d00;
+  --success: #0f7b0f;
+  --radius: 8px;
+  --radius-sm: 4px;
+  --shadow: 0 2px 4px rgba(0,0,0,0.04), 0 1px 2px rgba(0,0,0,0.06);
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --accent: #60cdff;
+    --accent-hover: #7ad6ff;
+    --accent-text: #003966;
+    --bg: #202020;
+    --layer: #2b2b2b;
+    --layer-alt: #272727;
+    --card: rgba(255,255,255,0.05);
+    --stroke: rgba(255,255,255,0.0698);
+    --stroke-strong: rgba(255,255,255,0.16);
+    --text: #ffffff;
+    --text-secondary: #cfcfcf;
+    --text-tertiary: #969696;
+    --danger: #ff99a4;
+    --warn: #fce100;
+    --success: #6ccb5f;
+    --shadow: 0 2px 4px rgba(0,0,0,0.2), 0 1px 2px rgba(0,0,0,0.3);
+  }
+}
+* { box-sizing: border-box; }
+html, body { height: 100%; }
+body {
+  margin: 0;
+  font-family: "Segoe UI Variable Text", "Segoe UI", -apple-system, system-ui, sans-serif;
+  font-size: 14px;
+  color: var(--text);
+  background: var(--bg);
+  overflow: hidden;
+}
+button { font: inherit; color: inherit; }
+
+/* ---- title bar ---- */
+.titlebar {
+  height: 40px; display: flex; align-items: center; gap: 10px;
+  padding: 0 14px; -webkit-app-region: drag; user-select: none;
+}
+.titlebar .app-name { font-size: 12px; font-weight: 600; color: var(--text-secondary); }
+.titlebar .spacer { flex: 1; }
+
+/* ---- shell ---- */
+.shell { display: flex; height: calc(100% - 40px); gap: 0; }
+
+/* ---- nav pane ---- */
+.nav {
+  width: 300px; flex-shrink: 0; padding: 0 6px 12px 12px;
+  display: flex; flex-direction: column; gap: 8px; overflow: hidden;
+}
+.search {
+  display: flex; align-items: center; gap: 8px;
+  background: var(--layer); border: 1px solid var(--stroke-strong);
+  border-radius: var(--radius-sm); padding: 6px 10px;
+}
+.search input {
+  border: 0; outline: 0; background: transparent; color: var(--text);
+  font: inherit; width: 100%;
+}
+.nav-scroll { overflow-y: auto; flex: 1; padding-right: 6px; }
+.nav-header {
+  font-size: 12px; font-weight: 600; color: var(--text-secondary);
+  padding: 12px 10px 6px;
+}
+.nav-item {
+  display: block; width: 100%; text-align: left; border: 0; cursor: pointer;
+  background: transparent; border-radius: var(--radius-sm);
+  padding: 8px 10px; margin-bottom: 2px; position: relative;
+}
+.nav-item:hover { background: var(--card); }
+.nav-item.selected { background: var(--card); }
+.nav-item.selected::before {
+  content: ""; position: absolute; left: 0; top: 50%; transform: translateY(-50%);
+  width: 3px; height: 16px; border-radius: 2px; background: var(--accent);
+}
+.nav-item .title {
+  font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.nav-item .meta { font-size: 12px; color: var(--text-secondary); margin-top: 2px; }
+.empty-note { padding: 8px 10px; font-size: 13px; color: var(--text-tertiary); }
+.dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; margin-right: 5px; }
+.dot.rec { background: #e81123; }
+
+/* ---- content ---- */
+.content {
+  flex: 1; background: var(--layer); border-radius: var(--radius) 0 0 0;
+  border-left: 1px solid var(--stroke); border-top: 1px solid var(--stroke);
+  display: flex; flex-direction: column; overflow: hidden;
+}
+.content-head { padding: 26px 32px 0; }
+h1 { font-size: 28px; font-weight: 600; margin: 0 0 6px; }
+.subtitle { color: var(--text-secondary); font-size: 13px; }
+.pivot { display: flex; gap: 20px; padding: 18px 32px 0; }
+.pivot button {
+  border: 0; background: transparent; cursor: pointer; padding: 4px 0 10px;
+  font-size: 15px; color: var(--text-secondary); position: relative;
+}
+.pivot button.active { color: var(--text); font-weight: 600; }
+.pivot button.active::after {
+  content: ""; position: absolute; left: 0; right: 0; bottom: 0;
+  height: 3px; border-radius: 2px; background: var(--accent);
+}
+.divider { height: 1px; background: var(--stroke); }
+.pane { flex: 1; overflow-y: auto; padding: 24px 32px 32px; }
+.pane-inner { max-width: 780px; }
+
+/* ---- cards / sections ---- */
+.banner {
+  display: flex; gap: 10px; padding: 12px 14px; border-radius: var(--radius);
+  background: var(--card); border: 1px solid var(--stroke); margin-bottom: 22px;
+}
+.banner .icon { font-size: 16px; line-height: 1.3; }
+.banner .head { font-weight: 600; margin-bottom: 2px; }
+.banner .sub { font-size: 12px; color: var(--text-secondary); }
+.section { margin-bottom: 22px; }
+.section h3 {
+  font-size: 15px; font-weight: 600; margin: 0 0 6px;
+  display: flex; align-items: center; gap: 8px;
+}
+.section p { margin: 0; color: var(--text-secondary); white-space: pre-wrap; line-height: 1.55; }
+.line { display: flex; gap: 14px; margin-bottom: 16px; }
+.line .tc {
+  font-family: "Cascadia Mono", ui-monospace, Consolas, monospace;
+  font-size: 12px; color: var(--text-tertiary); width: 44px;
+  text-align: right; flex-shrink: 0; padding-top: 2px;
+}
+.line .who { font-weight: 600; font-size: 13px; margin-bottom: 2px; }
+.line .who .conf { font-weight: 400; font-size: 11px; color: var(--text-tertiary); margin-left: 6px; }
+.line .who .conf.low { color: var(--warn); }
+.line .said { color: var(--text-secondary); line-height: 1.55; }
+
+/* ---- buttons ---- */
+.btn {
+  border: 1px solid var(--stroke-strong); background: var(--layer-alt);
+  border-radius: var(--radius-sm); padding: 6px 14px; cursor: pointer;
+  display: inline-flex; align-items: center; gap: 7px; min-height: 32px;
+}
+.btn:hover { background: var(--card); }
+.btn:disabled { opacity: 0.4; cursor: default; }
+.btn.accent { background: var(--accent); color: var(--accent-text); border-color: transparent; }
+.btn.accent:hover { background: var(--accent-hover); }
+.btn.danger { background: var(--danger); color: #fff; border-color: transparent; }
+.btn.rec { background: #c42b1c; color: #fff; border-color: transparent; }
+.btn.rec:hover { background: #d13438; }
+.actions { display: flex; gap: 10px; margin-top: 24px; }
+.mono-time { font-variant-numeric: tabular-nums; font-weight: 600; }
+
+/* ---- placeholder ---- */
+.placeholder {
+  flex: 1; display: flex; flex-direction: column; align-items: center;
+  justify-content: center; gap: 8px; color: var(--text-tertiary); text-align: center;
+}
+.placeholder .glyph { font-size: 40px; opacity: 0.5; }
+.placeholder h2 { font-size: 20px; font-weight: 600; color: var(--text-secondary); margin: 0; }
+.placeholder p { margin: 0; max-width: 360px; font-size: 13px; }
+
+/* ---- dialog ---- */
+.scrim {
+  position: fixed; inset: 0; background: rgba(0,0,0,0.4);
+  display: flex; align-items: center; justify-content: center; z-index: 50;
+}
+.dialog {
+  background: var(--layer); border: 1px solid var(--stroke-strong);
+  border-radius: var(--radius); box-shadow: 0 32px 64px rgba(0,0,0,0.24);
+  width: 440px; max-width: calc(100vw - 40px); overflow: hidden;
+}
+.dialog .body { padding: 22px 24px; }
+.dialog h2 { margin: 0 0 6px; font-size: 20px; font-weight: 600; }
+.dialog .desc { color: var(--text-secondary); font-size: 13px; margin-bottom: 16px; }
+.dialog .foot {
+  display: flex; gap: 8px; justify-content: flex-end;
+  padding: 16px 24px; background: var(--layer-alt); border-top: 1px solid var(--stroke);
+}
+.dialog .foot .btn { min-width: 100px; justify-content: center; }
+label.field { display: block; margin-bottom: 12px; }
+label.field .lbl { font-size: 13px; font-weight: 600; display: block; margin-bottom: 5px; }
+input[type=text], select {
+  width: 100%; padding: 7px 10px; font: inherit; color: var(--text);
+  background: var(--layer-alt); border: 1px solid var(--stroke-strong);
+  border-bottom-width: 2px; border-radius: var(--radius-sm); outline: 0;
+}
+input[type=text]:focus, select:focus { border-bottom-color: var(--accent); }
+.hint { font-size: 12px; color: var(--text-secondary); margin-top: 6px; }
+.rec-live { text-align: center; padding: 14px 0 4px; }
+.rec-live .clock { font-size: 32px; font-weight: 300; font-variant-numeric: tabular-nums; }
+.spin {
+  width: 16px; height: 16px; border: 2px solid var(--stroke-strong);
+  border-top-color: var(--accent); border-radius: 50%;
+  animation: spin 0.7s linear infinite; display: inline-block;
+}
+@keyframes spin { to { transform: rotate(360deg); } }
+.status-chip { display: inline-flex; align-items: center; gap: 7px; font-size: 13px; color: var(--text-secondary); }
+.toast {
+  position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%);
+  background: var(--layer); border: 1px solid var(--stroke-strong);
+  border-radius: var(--radius); padding: 10px 16px; box-shadow: var(--shadow); z-index: 60;
+}
+.ctx {
+  position: fixed; background: var(--layer); border: 1px solid var(--stroke-strong);
+  border-radius: var(--radius-sm); box-shadow: 0 8px 16px rgba(0,0,0,0.14);
+  padding: 4px; z-index: 70; min-width: 190px;
+}
+.ctx button {
+  display: block; width: 100%; text-align: left; border: 0; background: transparent;
+  padding: 7px 10px; border-radius: 3px; cursor: pointer; font-size: 13px;
+}
+.ctx button:hover { background: var(--card); }
+.ctx button.danger { color: var(--danger); }
+</style>
+</head>
+<body>
+<div class="titlebar">
+  <span class="app-name">VEX Notebook</span>
+  <span class="spacer"></span>
+  <span id="record-slot"></span>
+</div>
+
+<div class="shell">
+  <nav class="nav">
+    <div class="search">
+      <span>&#128269;</span>
+      <input id="search" type="text" placeholder="Search sessions" autocomplete="off">
+    </div>
+    <div class="nav-scroll">
+      <div class="nav-header">Sessions</div>
+      <div id="session-list"></div>
+      <div class="nav-header">Team</div>
+      <div id="speaker-list"></div>
+      <button class="btn" style="margin:8px 10px 0;width:calc(100% - 20px);justify-content:center"
+              id="enroll-btn">Enroll a voice</button>
+    </div>
+  </nav>
+
+  <main class="content" id="content"></main>
+</div>
+
+<div id="dialog-root"></div>
+<div id="toast-root"></div>
+<script src="/app/app.js"></script>
+</body>
+</html>

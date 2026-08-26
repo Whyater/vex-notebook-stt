@@ -34,4 +34,4 @@ include = ["vex_notebook_stt*"]
 # it straight from the source tree, so a missing declaration here only shows up in a
 # real install — where the engine actually runs.
 [tool.setuptools.package-data]
-vex_notebook_stt = ["storage/*.sql"]
+vex_notebook_stt = ["storage/*.sql", "web/*.html", "web/*.js"]
