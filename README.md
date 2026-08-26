@@ -3,8 +3,11 @@
 Records your build sessions, works out who said what, and writes a structured
 engineering-notebook entry your documenter can use with little or no editing.
 
-Everything runs locally on your Mac. No cloud services, no API keys, no per-minute
-costs, and your team's audio never leaves the laptop.
+Everything runs locally. No cloud services, no API keys, no per-minute costs, and your
+team's audio never leaves the laptop.
+
+macOS has a native app. Windows and Linux run the same engine behind a browser-based
+interface — see [Windows](#windows).
 
 ---
 
@@ -123,11 +126,66 @@ A head cold, a whisper across a noisy bay, or a different microphone can shift s
 voice enough that they stop being recognised.
 
 Right-click a name in the sidebar and choose **Reinforce**, then pick how they sound
-right now — *Unwell*, *Quiet / whispering*, *Raised voice*, *Different mic*. Each
-condition is stored **separately**, so teaching the app Johnny's sick voice doesn't blur
-his normal one. Recognition simply takes whichever version matches best.
+right now — *Unwell*, *Quiet / whispering*, *Raised voice*, *Different mic*.
 
-Repeating the same condition sharpens it; more samples make it more reliable.
+Each condition is stored as a **separate** voice profile rather than averaged into one.
+That matters: a single averaged profile drifts toward the middle and ends up matching
+neither the normal voice nor the altered one. Recognition compares against every stored
+version and takes the best match.
+
+In a controlled test, a voice the tool couldn't recognise at all (similarity 0.05, well
+below the 0.45 threshold) matched at 0.80 after one reinforcement — while the normal
+voice stayed at 0.99, undisturbed.
+
+Repeating the same condition sharpens it. Once someone is better, remove the condition
+from the same menu, or with `vex-notebook speaker forget-variant "Johnny" sick`.
+
+---
+
+## Windows
+
+The engine is the same on every platform; only the interface differs. On Windows you get
+a Fluent-styled interface in a browser window instead of a native app.
+
+### Install
+
+1. Install [Python 3.11](https://www.python.org/downloads/) — tick **Add python.exe to
+   PATH** during setup.
+2. Install [LM Studio](https://lmstudio.ai) and download one chat model.
+3. Clone this repository, open PowerShell in the folder, and run:
+
+```powershell
+.\scripts\install_engine.ps1
+```
+
+That installs to `%LOCALAPPDATA%\VEXNotebook\engine` and puts a **VEX Notebook**
+shortcut on your Desktop. Double-click it — a console window stays open while the app
+runs in your browser.
+
+### On a low-spec laptop
+
+```powershell
+vex-notebook config set stt_model tiny.en
+```
+
+and load a 1–3B model in LM Studio (Llama 3.2 3B, Qwen2.5 3B, or Phi-3.5 mini). `tiny.en`
+transcribes several times faster than real time on modest hardware, at some cost in
+accuracy on noisy audio; `base.en` is a good middle ground if the machine can manage it.
+
+### What's verified, and what isn't
+
+Honest status, because it matters more than a checkmark:
+
+- **Verified:** the whole engine — recording, transcription, speaker matching and
+  reinforcement, draft writing, storage — plus the browser interface, all exercised on
+  macOS against the same code Windows runs. Windows-specific branches (process
+  supervision, LM Studio discovery, filename safety) have targeted tests.
+- **Not yet verified on real hardware:** microphone capture through WASAPI, and the
+  PowerShell installer end-to-end. Both are standard paths that `sounddevice` and `venv`
+  handle routinely, but neither has been run on an actual Windows machine.
+
+If something breaks on Windows, `%LOCALAPPDATA%\VEXNotebook\engine` can be deleted and
+reinstalled safely — your notebook database lives elsewhere and isn't touched.
 
 ---
 
@@ -152,6 +210,8 @@ alias vex-notebook="$HOME/Library/Application Support/VEXNotebook/engine/bin/vex
 | `vex-notebook speaker enroll "Johnny"` | Enrol a voice |
 | `vex-notebook speaker reinforce "Johnny" --label sick` | Add a voice condition |
 | `vex-notebook speaker variants "Johnny"` | Show recorded conditions |
+| `vex-notebook speaker forget-variant "Johnny" sick` | Remove a condition |
+| `vex-notebook app` | Open the browser interface (Windows/Linux) |
 | `vex-notebook speaker list` | List enrolled speakers |
 | `vex-notebook speaker deactivate "Alex"` | Retire someone, keeping their transcripts |
 | `vex-notebook config show` | Show settings |
@@ -254,7 +314,8 @@ Drafts still deserve a skim before they go in the notebook.
 - **Overlapping speech** — when two people talk at once, expect one of them to win.
 - **Noisy shops hurt accuracy.** A cheap USB mic near the conversation beats the built-in
   mic next to a running robot. `vex-notebook record devices` lists your options.
-- **macOS only** for now.
+- **The Windows build hasn't been run on Windows hardware yet** — see
+  [What's verified](#whats-verified-and-what-isnt).
 
 ---
 
@@ -299,8 +360,9 @@ vex_notebook_stt/      Python engine
   session/             recording orchestration, live controllers
   api.py               localhost HTTP API used by the app
   cli.py               command line interface
+  web/                 browser interface (Windows and Linux)
 VexNotebookApp/        SwiftUI macOS app
-scripts/install_engine.sh
+scripts/install_engine.sh, install_engine.ps1
 tests/
 ```
 
