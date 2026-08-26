@@ -1,0 +1,261 @@
+import Foundation
+import Observation
+
+enum LiveSessionState {
+    case none, recording, processing
+}
+
+@MainActor
+@Observable
+final class AppStore {
+    var sessions: [SessionSummary] = []
+    var speakers: [SpeakerProfile] = []
+    var selectedSessionID: Int?
+    var detail: SessionDetail?
+    var engineOnline = false
+    var isLoading = false
+    var searchText = ""
+    var pendingDeletion: SessionSummary?
+    /// Set when the engine is reachable but can't serve data (e.g. a bad database path).
+    var engineProblem: String?
+    var startupMessage: String?
+
+    var recording: RecordingStatus = .idle
+    var enrollment: EnrollmentStatus = .idle
+    var actionError: String?
+    var isStopping = false
+    var isStarting = false
+    /// Surfaced once, after a recording finishes — dropped samples and the like.
+    var sessionWarnings: [String] = []
+    /// Set when a start was refused because an earlier session is stuck mid-flight.
+    var stuckSessionMessage: String?
+    /// Remembered so "Clear It and Record" can retry the same session name.
+    private var lastAttemptedTitle: String?
+
+    /// Local anchor for the elapsed-time display. The toolbar renders the clock from
+    /// this with a TimelineView, so it ticks every second on its own instead of only
+    /// when a poll happens to land (and to survive toolbars not re-rendering on
+    /// observable changes).
+    var recordingStartedAt: Date?
+
+    /// What's happening to a given session right now, so the sidebar never says
+    /// "Recording…" for something that already moved on to processing.
+    func liveState(for sessionID: Int) -> LiveSessionState {
+        guard recording.sessionID == sessionID else { return .none }
+        if recording.isRecording { return .recording }
+        if recording.isProcessing || isStopping { return .processing }
+        return .none
+    }
+
+    var filteredSessions: [SessionSummary] {
+        let query = searchText.trimmingCharacters(in: .whitespaces)
+        guard !query.isEmpty else { return sessions }
+        return sessions.filter { $0.displayTitle.localizedCaseInsensitiveContains(query) }
+    }
+
+    var activeSpeakers: [SpeakerProfile] { speakers.filter(\.active) }
+
+    /// Poll fast while something is actively happening, slowly otherwise.
+    var wantsFastPolling: Bool {
+        recording.isBusy || enrollment.active || enrollment.processing || isStarting || isStopping
+    }
+
+    // MARK: - Startup
+
+    func startUp() async {
+        isLoading = true
+        startupMessage = "Starting the transcription engine…"
+        let ready = await EngineLauncher.shared.ensureRunning()
+        startupMessage = nil
+        isLoading = false
+        if !ready {
+            engineOnline = false
+            engineProblem = EngineLauncher.shared.launchFailure
+            return
+        }
+        await refresh()
+    }
+
+    // MARK: - Data
+
+    func refresh() async {
+        let health = await APIClient.shared.health()
+        engineOnline = health != nil
+        engineProblem = health?.isHealthy == false ? health?.detail : nil
+
+        guard let health, health.isHealthy else {
+            sessions = []
+            speakers = []
+            detail = nil
+            return
+        }
+
+        await refreshLiveStatus()
+
+        do {
+            sessions = try await APIClient.shared.sessions()
+            speakers = try await APIClient.shared.speakers()
+        } catch {
+            engineProblem = error.localizedDescription
+            return
+        }
+
+        // Keep the current selection if it still exists; otherwise fall back to the newest.
+        if let selected = selectedSessionID, sessions.contains(where: { $0.id == selected }) {
+            await loadDetail()
+        } else {
+            selectedSessionID = sessions.first?.id
+            await loadDetail()
+        }
+    }
+
+    func refreshLiveStatus() async {
+        if let status = try? await APIClient.shared.recordingStatus() {
+            let finished = status.lastFinishedSession
+            recording = status
+            syncRecordingClock(with: status)
+
+            // The engine collects these when the audio driver misbehaves; show them
+            // before acknowledging, or they'd be cleared without ever being seen.
+            if !status.warnings.isEmpty {
+                sessionWarnings = status.warnings
+                try? await APIClient.shared.clearRecordingWarnings()
+            }
+
+            // A failed recording used to leave no trace in the UI at all.
+            if let message = status.error, !message.isEmpty {
+                actionError = message
+                recording = (try? await APIClient.shared.acknowledgeRecording()) ?? .idle
+            } else if let finished {
+                // Jump to the session that just finished processing.
+                selectedSessionID = finished
+                try? await APIClient.shared.acknowledgeRecording()
+            }
+        }
+        if let status = try? await APIClient.shared.enrollmentStatus() {
+            enrollment = status
+        }
+    }
+
+    func loadDetail() async {
+        guard let id = selectedSessionID else {
+            detail = nil
+            return
+        }
+        if let fetched = try? await APIClient.shared.sessionDetail(id: id) {
+            detail = fetched
+        }
+    }
+
+    // MARK: - Recording
+
+    /// Anchors the local clock to the engine's elapsed time, re-syncing only on real
+    /// drift so the display doesn't jitter every poll.
+    private func syncRecordingClock(with status: RecordingStatus) {
+        guard status.isRecording else {
+            recordingStartedAt = nil
+            return
+        }
+        let implied = Date().addingTimeInterval(-status.elapsedSeconds)
+        if let current = recordingStartedAt, abs(current.timeIntervalSince(implied)) < 1.5 {
+            return
+        }
+        recordingStartedAt = implied
+    }
+
+    func startRecording(title: String?) async {
+        lastAttemptedTitle = title
+        isStarting = true
+        defer { isStarting = false }
+        do {
+            let status = try await APIClient.shared.startRecording(title: title)
+            recording = status
+            syncRecordingClock(with: status)
+            await refresh()
+        } catch {
+            // A session left mid-flight by a crash blocks every future recording, and
+            // the CLI used to be the only way out. Offer to clear it right here.
+            if case APIError.badResponse(409) = error {
+                stuckSessionMessage = """
+                An earlier session is still marked as recording, so a new one can't start. \
+                This usually means a previous recording was interrupted.
+                """
+            } else {
+                actionError = "Couldn't start recording. \(error.localizedDescription)"
+            }
+        }
+    }
+
+    /// Clears interrupted sessions, then retries the recording the user asked for.
+    func clearStuckSessionsAndRetry() async {
+        stuckSessionMessage = nil
+        do {
+            try await APIClient.shared.repairSessions()
+        } catch {
+            actionError = "Couldn't clear the stuck session. \(error.localizedDescription)"
+            return
+        }
+        await refresh()
+        await startRecording(title: lastAttemptedTitle)
+    }
+
+    func stopRecording() async {
+        guard !isStopping else { return }
+        isStopping = true
+        // Registered before any early exit below, so a failure can't leave the button
+        // wedged showing "Stopping…" forever.
+        defer { isStopping = false }
+        do {
+            recording = try await APIClient.shared.stopRecording()
+            recordingStartedAt = nil
+        } catch {
+            actionError = "Couldn't stop recording. \(error.localizedDescription)"
+        }
+    }
+
+    /// Abandoning the enroll sheet mid-recording used to leave the microphone open and
+    /// the engine stuck "enrolling", which permanently disabled the Record button.
+    func cancelEnrollmentIfActive() async {
+        guard enrollment.active else { return }
+        enrollment = (try? await APIClient.shared.cancelEnrollment()) ?? .idle
+    }
+
+    // MARK: - Enrollment
+
+    func startEnrollment(name: String, label: String = "default") async {
+        do {
+            enrollment = try await APIClient.shared.startEnrollment(name: name, label: label)
+        } catch {
+            actionError = "Couldn't start enrollment. \(error.localizedDescription)"
+        }
+    }
+
+    func stopEnrollment() async {
+        do {
+            enrollment = try await APIClient.shared.stopEnrollment()
+        } catch {
+            actionError = "Couldn't finish enrollment. \(error.localizedDescription)"
+        }
+    }
+
+    func dismissEnrollmentError() async {
+        enrollment = (try? await APIClient.shared.acknowledgeEnrollment()) ?? .idle
+        await refresh()
+    }
+
+    // MARK: - Deletion
+
+    /// Takes the session explicitly: SwiftUI clears `pendingDeletion` when the
+    /// confirmation dialog dismisses, which happens *before* the button's action
+    /// runs — reading it here would always find nil and silently delete nothing.
+    func delete(_ session: SessionSummary) async {
+        do {
+            try await APIClient.shared.deleteSession(id: session.id)
+        } catch {
+            actionError = "Couldn't delete that session. \(error.localizedDescription)"
+            return
+        }
+        if selectedSessionID == session.id { selectedSessionID = nil }
+        await refresh()
+    }
+}

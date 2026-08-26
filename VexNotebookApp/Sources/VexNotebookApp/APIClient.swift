@@ -1,0 +1,166 @@
+import Foundation
+
+enum APIError: LocalizedError {
+    case engineUnreachable
+    case badResponse(Int)
+
+    var errorDescription: String? {
+        switch self {
+        case .engineUnreachable:
+            return "Can't reach the transcription engine."
+        case .badResponse(let code):
+            return "The engine returned an unexpected response (\(code))."
+        }
+    }
+
+    var recoveryHint: String {
+        switch self {
+        case .engineUnreachable:
+            return "Start it from Terminal with:  vex-notebook serve"
+        case .badResponse:
+            return "Check the engine's Terminal output for details."
+        }
+    }
+}
+
+actor APIClient {
+    static let shared = APIClient()
+
+    private let base = URL(string: "http://127.0.0.1:8756")!
+    private let session: URLSession = {
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 10
+        return URLSession(configuration: config)
+    }()
+
+    private func get<T: Decodable>(_ path: String) async throws -> T {
+        try await request(path, method: "GET")
+    }
+
+    private func request<T: Decodable>(
+        _ path: String,
+        method: String,
+        body: [String: Any?]? = nil,
+        timeout: TimeInterval = 10
+    ) async throws -> T {
+        var req = URLRequest(url: base.appendingPathComponent(path))
+        req.httpMethod = method
+        req.timeoutInterval = timeout
+        if let body {
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            req.httpBody = try? JSONSerialization.data(
+                withJSONObject: body.mapValues { $0 ?? NSNull() }
+            )
+        }
+        do {
+            let (data, response) = try await session.data(for: req)
+            guard let http = response as? HTTPURLResponse else { throw APIError.engineUnreachable }
+            guard (200..<300).contains(http.statusCode) else { throw APIError.badResponse(http.statusCode) }
+            return try JSONDecoder().decode(T.self, from: data)
+        } catch let error as APIError {
+            throw error
+        } catch is DecodingError {
+            throw APIError.badResponse(200)
+        } catch {
+            throw APIError.engineUnreachable
+        }
+    }
+
+    struct Health: Decodable {
+        let status: String
+        let dbPath: String?
+        let detail: String?
+
+        enum CodingKeys: String, CodingKey {
+            case status, detail
+            case dbPath = "db_path"
+        }
+
+        var isHealthy: Bool { status == "ok" }
+    }
+
+    /// Returns nil when the engine itself is unreachable, otherwise its self-report
+    /// (which may still describe an unusable database).
+    func health() async -> Health? {
+        try? await get("health")
+    }
+
+    func sessions() async throws -> [SessionSummary] {
+        try await get("sessions")
+    }
+
+    func sessionDetail(id: Int) async throws -> SessionDetail {
+        try await get("sessions/\(id)")
+    }
+
+    func speakers() async throws -> [SpeakerProfile] {
+        try await get("speakers")
+    }
+
+    @discardableResult
+    func repairSessions() async throws -> [Int] {
+        struct Repaired: Decodable { let cleared: [Int] }
+        let result: Repaired = try await request("sessions/repair", method: "POST")
+        return result.cleared
+    }
+
+    func deleteSession(id: Int) async throws {
+        struct Deleted: Decodable { let deleted: Int }
+        let _: Deleted = try await request("sessions/\(id)", method: "DELETE")
+    }
+
+    // ---- live recording ----
+
+    func recordingStatus() async throws -> RecordingStatus {
+        try await get("recording/status")
+    }
+
+    @discardableResult
+    func startRecording(title: String?) async throws -> RecordingStatus {
+        try await request("recording/start", method: "POST", body: ["title": title], timeout: 45)
+    }
+
+    @discardableResult
+    func stopRecording() async throws -> RecordingStatus {
+        try await request("recording/stop", method: "POST", timeout: 45)
+    }
+
+    @discardableResult
+    func acknowledgeRecording() async throws -> RecordingStatus {
+        try await request("recording/acknowledge", method: "POST")
+    }
+
+    @discardableResult
+    func clearRecordingWarnings() async throws -> RecordingStatus {
+        try await request("recording/clear-warnings", method: "POST")
+    }
+
+    // ---- voice enrollment ----
+
+    func enrollmentStatus() async throws -> EnrollmentStatus {
+        try await get("enrollment/status")
+    }
+
+    @discardableResult
+    func startEnrollment(name: String, label: String) async throws -> EnrollmentStatus {
+        try await request(
+            "enrollment/start", method: "POST",
+            body: ["name": name, "label": label], timeout: 45
+        )
+    }
+
+    @discardableResult
+    func stopEnrollment() async throws -> EnrollmentStatus {
+        try await request("enrollment/stop", method: "POST", timeout: 45)
+    }
+
+    @discardableResult
+    func acknowledgeEnrollment() async throws -> EnrollmentStatus {
+        try await request("enrollment/acknowledge", method: "POST")
+    }
+
+    @discardableResult
+    func cancelEnrollment() async throws -> EnrollmentStatus {
+        try await request("enrollment/cancel", method: "POST")
+    }
+}

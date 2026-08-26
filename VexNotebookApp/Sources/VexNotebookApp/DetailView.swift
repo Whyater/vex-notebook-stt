@@ -1,0 +1,510 @@
+import SwiftUI
+import UniformTypeIdentifiers
+
+struct DetailView: View {
+    @Environment(AppStore.self) private var store
+    @State private var tab: Tab = .draft
+
+    enum Tab: String, CaseIterable, Identifiable {
+        case draft = "Notebook Draft"
+        case transcript = "Transcript"
+        var id: String { rawValue }
+    }
+
+    var body: some View {
+        Group {
+            if !store.engineOnline {
+                EngineOfflineView()
+            } else if let problem = store.engineProblem {
+                EngineProblemView(detail: problem)
+            } else if let id = store.selectedSessionID,
+                      store.liveState(for: id) == .recording {
+                LiveRecordingView()
+            } else if let id = store.selectedSessionID,
+                      store.liveState(for: id) == .processing {
+                ProcessingView()
+            } else if let detail = store.detail {
+                content(for: detail)
+            } else if store.sessions.isEmpty {
+                ContentUnavailableView {
+                    Label("No Sessions Yet", systemImage: "mic")
+                } description: {
+                    Text("Press Record to capture your first build session.")
+                }
+            } else {
+                ContentUnavailableView(
+                    "No Session Selected",
+                    systemImage: "sidebar.left",
+                    description: Text("Choose a session from the sidebar.")
+                )
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(.background)
+    }
+
+    @ViewBuilder
+    private func content(for detail: SessionDetail) -> some View {
+        VStack(spacing: 0) {
+            SessionHeader(
+                session: detail.session,
+                segmentCount: detail.segments.count,
+                durationMs: detail.durationMs
+            )
+
+            Picker("View", selection: $tab) {
+                ForEach(Tab.allCases) { Text($0.rawValue).tag($0) }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .frame(maxWidth: 320)
+            .padding(.bottom, 14)
+
+            Divider()
+
+            // Let the body claim the remaining height so the header stays pinned to
+            // the top even when the body is a compact empty state.
+            Group {
+                switch tab {
+                case .draft:
+                    NotebookDraftView(entry: detail.notebookEntry, session: detail.session)
+                case .transcript:
+                    TranscriptView(segments: detail.segments)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .frame(maxHeight: .infinity, alignment: .top)
+    }
+}
+
+private struct SessionHeader: View {
+    let session: SessionCore
+    let segmentCount: Int
+    let durationMs: Int?
+
+    /// One quiet line instead of a row of badges. A completed session says nothing
+    /// about being completed — that's just what a session is.
+    private var metadata: String {
+        var parts: [String] = []
+        if let started = Timestamp.parse(session.startedAt) {
+            parts.append(started.formatted(date: .long, time: .shortened))
+        }
+        if session.status == "error" {
+            parts.append("didn't finish")
+        }
+        if session.status == "no_speech" {
+            parts.append("no speech detected")
+        }
+        if segmentCount > 0 {
+            parts.append("\(segmentCount) line\(segmentCount == 1 ? "" : "s")")
+        }
+        if let durationMs, durationMs > 0 {
+            parts.append(durationMs.durationLabel)
+        }
+        return parts.joined(separator: "  ·  ")
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(session.title?.isEmpty == false ? session.title! : "Untitled Session")
+                .font(.largeTitle.weight(.semibold))
+                .lineLimit(2)
+
+            Text(metadata)
+                .font(.callout)
+                .foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 24)
+        .padding(.top, 22)
+        .padding(.bottom, 16)
+    }
+}
+
+struct NotebookDraftView: View {
+    let entry: NotebookEntry?
+    let session: SessionCore
+    var hadNoSpeech: Bool { session.status == "no_speech" }
+    @State private var didCopy = false
+    @State private var exportError: String?
+
+    private var documentTitle: String {
+        session.title?.isEmpty == false ? session.title! : "Build Session"
+    }
+
+    private var documentDate: String {
+        String(session.startedAt.prefix(10))
+    }
+
+    var body: some View {
+        if let entry {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 24) {
+                    SourceBanner(source: entry.source)
+
+                    ForEach(entry.sections) { section in
+                        if let body = section.body, !body.isEmpty {
+                            VStack(alignment: .leading, spacing: 8) {
+                                Label(section.label, systemImage: section.symbol)
+                                    .font(.headline)
+                                Text(body)
+                                    .font(.body)
+                                    .foregroundStyle(.secondary)
+                                    .textSelection(.enabled)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                    .lineSpacing(2)
+                            }
+                        }
+                    }
+
+                    HStack(spacing: 10) {
+                        Button {
+                            copy(entry.plainText)
+                        } label: {
+                            Label(
+                                didCopy ? "Copied to Clipboard" : "Copy Draft for Notebook",
+                                systemImage: didCopy ? "checkmark" : "doc.on.doc"
+                            )
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(didCopy)
+                        .animation(.easeInOut(duration: 0.15), value: didCopy)
+
+                        Button {
+                            export(entry)
+                        } label: {
+                            Label("Export…", systemImage: "square.and.arrow.up")
+                        }
+                    }
+                    .controlSize(.large)
+                    .padding(.top, 4)
+                }
+                .frame(maxWidth: 720, alignment: .leading)
+                .padding(28)
+            }
+            .alert(
+                "Couldn't Save the Export",
+                isPresented: Binding(
+                    get: { exportError != nil },
+                    set: { if !$0 { exportError = nil } }
+                )
+            ) {
+                Button("OK", role: .cancel) { exportError = nil }
+            } message: {
+                Text(exportError ?? "")
+            }
+        } else if hadNoSpeech {
+            ContentUnavailableView(
+                "No Speech Detected",
+                systemImage: "waveform.slash",
+                description: Text(
+                    "Nothing audible was captured, so no draft was written. "
+                    + "Check that the right microphone is selected and try again."
+                )
+            )
+        } else {
+            ContentUnavailableView(
+                "No Draft Yet",
+                systemImage: "doc.text",
+                description: Text("A structured notebook draft is generated once the session finishes processing.")
+            )
+        }
+    }
+
+    private func copy(_ text: String) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+        didCopy = true
+        Task {
+            try? await Task.sleep(for: .seconds(2))
+            didCopy = false
+        }
+    }
+
+    private func export(_ entry: NotebookEntry) {
+        let panel = NSSavePanel()
+        panel.title = "Export Notebook Draft"
+        panel.nameFieldStringValue = "\(documentTitle.slugified).md"
+        panel.allowedContentTypes = [UTType(filenameExtension: "md"), .plainText].compactMap { $0 }
+        panel.canCreateDirectories = true
+
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        let isMarkdown = url.pathExtension.lowercased() == "md"
+        let contents = isMarkdown
+            ? entry.markdown(title: documentTitle, date: documentDate)
+            : "\(documentTitle)\n\(documentDate)\n\n\(entry.plainText)"
+
+        do {
+            try contents.write(to: url, atomically: true, encoding: .utf8)
+        } catch {
+            // Saving into an unwritable location used to fail with no feedback at all,
+            // leaving the user believing the export succeeded.
+            exportError = error.localizedDescription
+        }
+    }
+}
+
+private struct SourceBanner: View {
+    let source: String
+
+    private var isLLM: Bool { source.lowercased().hasPrefix("llm") }
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 9) {
+            Image(systemName: isLLM ? "sparkles" : "exclamationmark.triangle.fill")
+                .foregroundStyle(isLLM ? Color.accentColor : Color.orange)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(isLLM ? "AI-structured draft" : "Rule-based draft — needs editing")
+                    .font(.callout.weight(.medium))
+                Text(isLLM
+                     ? "Written by the local language model. Worth a quick read against the transcript."
+                     : "No local language model was running, so this only groups raw sentences by keyword.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(13)
+        .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+    }
+}
+
+struct TranscriptView: View {
+    let segments: [TranscriptSegment]
+    @State private var didCopy = false
+
+    private var unknownCount: Int {
+        segments.filter { $0.speakerLabel == "Unknown" || $0.speakerLabel == nil }.count
+    }
+
+    var body: some View {
+        if segments.isEmpty {
+            ContentUnavailableView(
+                "No Transcript",
+                systemImage: "waveform",
+                description: Text("No speech was transcribed for this session.")
+            )
+        } else {
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 18) {
+                    if unknownCount > 0 {
+                        UnattributedNotice(count: unknownCount, total: segments.count)
+                    }
+
+                    ForEach(segments) { segment in
+                        SegmentRow(segment: segment)
+                    }
+
+                    Button {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(segments.plainText, forType: .string)
+                        didCopy = true
+                        Task {
+                            try? await Task.sleep(for: .seconds(2))
+                            didCopy = false
+                        }
+                    } label: {
+                        Label(
+                            didCopy ? "Copied to Clipboard" : "Copy Full Transcript",
+                            systemImage: didCopy ? "checkmark" : "doc.on.doc"
+                        )
+                    }
+                    .controlSize(.large)
+                    .disabled(didCopy)
+                    .animation(.easeInOut(duration: 0.15), value: didCopy)
+                    .padding(.top, 8)
+                }
+                .frame(maxWidth: 720, alignment: .leading)
+                .padding(28)
+            }
+        }
+    }
+}
+
+private struct UnattributedNotice: View {
+    let count: Int
+    let total: Int
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 9) {
+            Image(systemName: "person.crop.circle.badge.questionmark")
+                .foregroundStyle(.orange)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("\(count) of \(total) lines aren't attributed")
+                    .font(.callout.weight(.medium))
+                Text("Enroll everyone who speaks during builds and future sessions will name "
+                     + "them automatically. Use File ▸ Enroll a Voice.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(13)
+        .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .padding(.bottom, 6)
+    }
+}
+
+private struct SegmentRow: View {
+    let segment: TranscriptSegment
+
+    private var isUncertain: Bool {
+        guard let confidence = segment.confidence else { return false }
+        return confidence < 0.7
+    }
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 14) {
+            Text(segment.timecode)
+                .font(.system(.caption, design: .monospaced))
+                .foregroundStyle(.tertiary)
+                .frame(width: 46, alignment: .trailing)
+                .padding(.top, 3)
+
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 6) {
+                    Text(segment.speakerName)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(segment.speakerLabel == "Unknown" ? .secondary : .primary)
+                    if let confidence = segment.confidence {
+                        Text("\(Int(confidence * 100))%")
+                            .font(.caption2)
+                            .foregroundStyle(isUncertain ? Color.orange : Color.secondary)
+                            .help(isUncertain
+                                  ? "Low confidence in who said this — verify before quoting"
+                                  : "Speaker match confidence")
+                    }
+                }
+                Text(segment.text)
+                    .font(.body)
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .lineSpacing(2)
+            }
+        }
+    }
+}
+
+struct CommandHint: View {
+    let command: String
+
+    var body: some View {
+        Text(command)
+            .font(.system(.callout, design: .monospaced))
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .background(.quaternary, in: RoundedRectangle(cornerRadius: 6))
+            .textSelection(.enabled)
+    }
+}
+
+/// The engine is running but can't serve data — usually a database path that
+/// doesn't exist or isn't writable. Saying "offline" here would send the user
+/// off restarting a server that's already up.
+struct EngineProblemView: View {
+    @Environment(AppStore.self) private var store
+    let detail: String
+
+    var body: some View {
+        ContentUnavailableView {
+            Label("Database Unavailable", systemImage: "externaldrive.badge.questionmark")
+        } description: {
+            VStack(spacing: 10) {
+                Text(detail)
+                    .multilineTextAlignment(.center)
+                Text("The notebook database couldn't be opened at its configured location.")
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+            }
+        } actions: {
+            Button("Try Again") { Task { await store.refresh() } }
+                .controlSize(.large)
+        }
+    }
+}
+
+struct EngineOfflineView: View {
+    @Environment(AppStore.self) private var store
+
+    var body: some View {
+        ContentUnavailableView {
+            Label("Engine Not Running", systemImage: "bolt.horizontal.circle")
+        } description: {
+            Text("The transcription engine isn't responding. Trying again will restart it.")
+                .multilineTextAlignment(.center)
+        } actions: {
+            Button("Restart Engine") { Task { await store.startUp() } }
+                .controlSize(.large)
+                .buttonStyle(.borderedProminent)
+        }
+    }
+}
+
+
+/// What you see while a session is actively being captured.
+struct LiveRecordingView: View {
+    @Environment(AppStore.self) private var store
+
+    var body: some View {
+        VStack(spacing: 18) {
+            ZStack {
+                Circle()
+                    .fill(.red.opacity(0.12))
+                    .frame(width: 96, height: 96)
+                Image(systemName: "waveform")
+                    .font(.system(size: 34))
+                    .foregroundStyle(.red)
+                    .symbolEffect(.variableColor.iterative, options: .repeating)
+            }
+
+            TimelineView(.periodic(from: .now, by: 1)) { context in
+                Text(clock(at: context.date))
+                    .font(.system(size: 44, weight: .light, design: .rounded).monospacedDigit())
+            }
+
+            Text(store.recording.title ?? "Recording")
+                .font(.title3.weight(.medium))
+
+            Text("Talk normally — everything is being captured. Press Stop when you're done "
+                 + "and the notebook draft gets written automatically.")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: 380)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private func clock(at now: Date) -> String {
+        let start = store.recordingStartedAt ?? now
+        let seconds = max(0, Int(now.timeIntervalSince(start)))
+        return String(format: "%d:%02d", seconds / 60, seconds % 60)
+    }
+}
+
+/// Shown between pressing Stop and the draft being ready, with whatever step the
+/// engine is currently on. Saying "No Draft Yet" here implied nothing was happening.
+struct ProcessingView: View {
+    @Environment(AppStore.self) private var store
+
+    var body: some View {
+        VStack(spacing: 16) {
+            ProgressView()
+                .controlSize(.large)
+            Text("Writing up this session")
+                .font(.title3.weight(.medium))
+            Text(store.recording.detail.isEmpty
+                 ? "Transcribing and drafting…"
+                 : store.recording.detail)
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: 420)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
