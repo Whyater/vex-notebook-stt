@@ -1,13 +1,13 @@
-# VEX Engineering Notebook STT
+# VEX Engineering Notebook Speech To Text
 
 Records your build sessions, works out who said what, and writes a structured
 engineering-notebook entry your documenter can use with little or no editing.
 
 Everything runs locally. No cloud services, no API keys, no per-minute costs, and your
-team's audio never leaves the laptop.
+team's audio never leaves the laptop. Most importantly, NO AI PAYWALL SLOP! 
 
 macOS has a native app. Windows and Linux run the same engine behind a browser-based
-interface — see [Windows](#windows).
+interface; see [Windows](#windows).
 
 ---
 
@@ -20,7 +20,7 @@ interface — see [Windows](#windows).
    Decisions, Build & Testing Steps, Results, Next Steps — using a local language model.
 5. **Stores everything** in one SQLite file that accumulates every session.
 
-There's a native macOS app for everyday use, and a CLI for scripting and recovery.
+There's a native macOS app for everyday use, and a CLI for scripting and recovery. Just think of voice memos just better
 
 ---
 
@@ -28,7 +28,8 @@ There's a native macOS app for everyday use, and a CLI for scripting and recover
 
 - macOS 14 (Sonoma) or newer, Apple Silicon or Intel
 - About 8 GB of free disk space for the models
-- 16 GB RAM recommended (8 GB works with a smaller language model)
+- 8 GB RAM recommended (6 GB works with a smaller language model, but ngl goodluck getting accuracy)
+   - My personal favorite model is Gemma 3 4b, but go wild
 
 ---
 
@@ -73,14 +74,14 @@ Python code.
 ### 5. Install LM Studio (recommended)
 
 Download it from [lmstudio.ai](https://lmstudio.ai), open it once, and download one chat
-model — `google/gemma-3-4b` is a good default and runs comfortably on 16 GB of RAM. On a
+model — `google/gemma-3-4b` is a good default and runs comfortably on 16 (or even 8) GB of RAM. On a
 lower-spec machine use a 1–3B model instead.
 
 You never have to launch LM Studio again: **the app starts and stops it for you.**
 
 Without a language model, drafts fall back to a rule-based writer that groups sentences
-by keyword. It works, but it needs editing. With one, drafts are genuinely
-notebook-ready.
+by keyword. It works, but it needs editing. With one, drafts are lwk
+notebook-ready on occasion.
 
 ### 6. Build the app
 
@@ -312,8 +313,8 @@ Drafts still deserve a skim before they go in the notebook.
 
 - **Unenrolled voices become "Unknown."** Guests and visitors won't be named.
 - **Overlapping speech** — when two people talk at once, expect one of them to win.
-- **Noisy shops hurt accuracy.** A cheap USB mic near the conversation beats the built-in
-  mic next to a running robot. `vex-notebook record devices` lists your options.
+- **Noisy workshops hurt accuracy.** A cheap USB mic near the conversation beats the built-in
+  mic next to a drill bro. `vex-notebook record devices` lists your options.
 - **The Windows build hasn't been run on Windows hardware yet** — see
   [What's verified](#whats-verified-and-what-isnt).
 
@@ -334,7 +335,7 @@ Something was interrupted mid-recording. The app offers **Clear It and Record**,
 
 **Recording captured nothing**
 Check the input device with `vex-notebook record devices`, and that no other app (Zoom,
-screen recording) is holding the microphone.
+screen recording) is stealing the microphone (consistent issues with this at the moment)
 
 ---
 
@@ -366,7 +367,7 @@ scripts/install_engine.sh, install_engine.ps1
 tests/
 ```
 
-The app never touches the database directly; it talks to the engine over
+The app never touches the database directly because it talks to the engine over
 `127.0.0.1:8756`, which is also what makes the CLI and the GUI consistent.
 
 ## License
