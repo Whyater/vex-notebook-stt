@@ -53,7 +53,7 @@ brew install python@3.11
 ### 3. Get the code
 
 ```bash
-git clone https://github.com/YOUR-USERNAME/vex-notebook-stt.git
+git clone https://github.com/Whyater/vex-notebook-stt.git
 cd vex-notebook-stt
 ```
 
