@@ -17,9 +17,14 @@ from pathlib import Path
 from .config import Config
 
 _LMS_CANDIDATES = (
+    # macOS / Linux
     Path.home() / ".lmstudio/bin/lms",
     Path.home() / ".cache/lm-studio/bin/lms",
     Path("/usr/local/bin/lms"),
+    # Windows
+    Path.home() / ".lmstudio/bin/lms.exe",
+    Path.home() / "AppData/Local/LM-Studio/bin/lms.exe",
+    Path.home() / "AppData/Local/Programs/lm-studio/resources/app/.webpack/lms.exe",
 )
 
 _state_lock = threading.Lock()
