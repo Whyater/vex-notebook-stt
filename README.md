@@ -16,8 +16,8 @@ interface; see [Windows](#windows).
 1. **Records** a build session from the microphone (or imports a phone voice memo).
 2. **Transcribes** it with a local Whisper model.
 3. **Identifies who spoke** by matching each line against enrolled teammate voices.
-4. **Writes a draft** organised into notebook sections — Problem/Goal, Design
-   Decisions, Build & Testing Steps, Results, Next Steps — using a local language model.
+4. **Writes a draft** organised into notebook sections, Problem/Goal, Design
+   Decisions, Build & Testing Steps, Results, Next Steps, using a local language model.
 5. **Stores everything** in one SQLite file that accumulates every session.
 
 There's a native macOS app for everyday use, and a CLI for scripting and recovery. Just think of voice memos just better
