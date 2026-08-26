@@ -114,6 +114,16 @@ Press **Record** (or ⌘N), give the session a name, and talk. Press **Stop** wh
 done — the transcript and notebook draft are written automatically. When it finishes, the
 session opens with the draft ready to **Copy** or **Export**.
 
+> **Keep the laptop lid open while recording.** Every MacBook with a T2 chip or Apple
+> Silicon physically disconnects the built-in microphone when the lid closes. It's a
+> hardware cutoff below the operating system, so staying awake with `caffeinate` or
+> `disablesleep` makes no difference — the recording continues and captures pure silence.
+> If you need to pass the machine around with the lid shut, plug in a USB or lavalier
+> mic; external inputs keep working.
+
+If a session captures far less speech than its length implies, the app says so and points
+at the likely cause, rather than quietly handing you a thin draft.
+
 ### Enrolling voices
 
 Transcripts say "Unknown" until the app knows who's who. Go to **File ▸ Enroll a Voice**
@@ -268,9 +278,13 @@ To share it with the team, point it at a synced folder:
 vex-notebook config set db_path "$HOME/Library/CloudStorage/Dropbox/vex/notebook.db"
 ```
 
-Raw audio is **not** stored in the database — it's deleted after transcription so the
-file stays small enough to sync. Set `retain_audio_hours` if you want to keep audio
-temporarily, then reclaim the space with `vex-notebook gc`.
+Raw audio is **not** stored in the database — it's kept alongside it as plain WAV files
+for 48 hours, then deleted automatically. That window exists so a session that comes back
+thin can be examined and re-run instead of being gone forever; without it there's no way
+to tell a microphone problem from a quiet meeting. Change it with `retain_audio_hours`
+(`0` deletes immediately), or reclaim space early with `vex-notebook gc`.
+
+Deleting a session deletes its retained audio too.
 
 **Only one person should record into a shared database at a time.** SQLite and file
 sync don't mix well under concurrent writes. The tool refuses to start a second
