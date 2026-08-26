@@ -138,11 +138,14 @@ struct SessionDetail: Codable {
     let segments: [TranscriptSegment]
     let notebookEntry: NotebookEntry?
     let durationMs: Int?
+    /// Set while the raw audio is still on disk, so a thin transcript can be re-run.
+    let audioPath: String?
 
     enum CodingKeys: String, CodingKey {
         case session, segments
         case notebookEntry = "notebook_entry"
         case durationMs = "duration_ms"
+        case audioPath = "audio_path"
     }
 }
 
@@ -154,6 +157,8 @@ struct SessionCore: Codable, Hashable {
     let status: String
     let sttModel: String?
     let structurerUsed: String?
+    /// Advisory note recorded during processing, e.g. barely any speech was captured.
+    let notes: String?
 
     enum CodingKeys: String, CodingKey {
         case id
@@ -163,6 +168,7 @@ struct SessionCore: Codable, Hashable {
         case status
         case sttModel = "stt_model"
         case structurerUsed = "structurer_used"
+        case notes
     }
 }
 

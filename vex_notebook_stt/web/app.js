@@ -242,6 +242,16 @@ function renderContent() {
   if (d.segments.length) bits.push(`${d.segments.length} line${d.segments.length === 1 ? "" : "s"}`);
   if (d.duration_ms) bits.push(clock(d.duration_ms / 1000));
 
+  const note = s.notes
+    ? `<div class="banner" style="margin:0 32px 0">
+         <div class="icon">&#9888;</div>
+         <div><div class="head">Very little speech was captured</div>
+         <div class="sub">${esc(s.notes)}</div>
+         ${d.audio_path ? `<div class="sub" style="margin-top:6px">
+            The recording was kept. Re-run it with:
+            <code>vex-notebook record import "${esc(d.audio_path)}"</code></div>` : ""}
+       </div></div>` : "";
+
   c.innerHTML = `
     <div class="content-head">
       <h1>${esc(s.title || "Untitled session")}</h1>
@@ -252,7 +262,7 @@ function renderContent() {
       <button data-tab="transcript" class="${state.tab === "transcript" ? "active" : ""}">Transcript</button>
     </div>
     <div class="divider"></div>
-    <div class="pane"><div class="pane-inner">${
+    <div class="pane"><div class="pane-inner">${note}${
       state.tab === "draft" ? draftHtml(d) : transcriptHtml(d)
     }</div></div>`;
 

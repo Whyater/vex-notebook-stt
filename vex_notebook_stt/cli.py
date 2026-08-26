@@ -122,7 +122,8 @@ def record_start(
 
         try:
             count = process_audio_into_session(
-                database, session_id, audio_path, cfg, progress=console.print
+                database, session_id, audio_path, cfg, progress=console.print,
+                on_warning=lambda m: console.print(f"[yellow]{m}[/yellow]"),
             )
             console.print(
                 f"[bold green]Done.[/bold green] {count} segment{'' if count == 1 else 's'}. "
@@ -239,6 +240,14 @@ def session_show(
             f"{len(segments)} segment{'' if len(segments) == 1 else 's'} · "
             f"{_friendly_duration(duration)}[/dim]\n"
         )
+        if s.notes:
+            console.print(f"[yellow]{s.notes}[/yellow]\n")
+        retention = database.get_audio_retention(session_id)
+        if retention and retention["file_path"] and Path(retention["file_path"]).exists():
+            console.print(
+                f"[dim]Audio kept at {retention['file_path']}\n"
+                f"Re-run it with:  vex-notebook record import '{retention['file_path']}'[/dim]\n"
+            )
         if segments:
             table = Table(title="Transcript")
             table.add_column("t")

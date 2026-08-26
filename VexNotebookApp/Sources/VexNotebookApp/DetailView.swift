@@ -52,6 +52,12 @@ struct DetailView: View {
                 durationMs: detail.durationMs
             )
 
+            if let note = detail.session.notes, !note.isEmpty {
+                LowSpeechNotice(note: note, audioPath: detail.audioPath)
+                    .padding(.horizontal, 24)
+                    .padding(.bottom, 14)
+            }
+
             Picker("View", selection: $tab) {
                 ForEach(Tab.allCases) { Text($0.rawValue).tag($0) }
             }
@@ -506,5 +512,49 @@ struct ProcessingView: View {
                 .frame(maxWidth: 420)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+/// Shown when a recording captured far less speech than its length implies — the case
+/// where a closed MacBook lid silently disconnects the microphone in hardware.
+struct LowSpeechNotice: View {
+    let note: String
+    let audioPath: String?
+    @State private var copied = false
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 9) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundStyle(.orange)
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Very little speech was captured")
+                    .font(.callout.weight(.medium))
+                Text(note)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                if let audioPath {
+                    Button {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(
+                            "vex-notebook record import '\(audioPath)'", forType: .string)
+                        copied = true
+                        Task {
+                            try? await Task.sleep(for: .seconds(2))
+                            copied = false
+                        }
+                    } label: {
+                        Label(copied ? "Command copied" : "Copy command to re-run this recording",
+                              systemImage: copied ? "checkmark" : "arrow.clockwise")
+                    }
+                    .controlSize(.small)
+                    .padding(.top, 3)
+                }
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(13)
+        .background(.quaternary.opacity(0.5),
+                    in: RoundedRectangle(cornerRadius: 10, style: .continuous))
     }
 }

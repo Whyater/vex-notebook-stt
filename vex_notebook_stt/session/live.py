@@ -185,10 +185,17 @@ class RecordingController:
             with self._lock:
                 self._state.detail = clean.strip()[:200]
 
+        def warn(message: str) -> None:
+            with self._lock:
+                if message not in self._state.warnings:
+                    self._state.warnings.append(message)
+
         try:
             # A fresh connection: sqlite3 objects can't cross threads.
             with Database(cfg.db_path) as db:
-                process_audio_into_session(db, session_id, audio_path, cfg, progress=progress)
+                process_audio_into_session(
+                    db, session_id, audio_path, cfg, progress=progress, on_warning=warn
+                )
             with self._lock:
                 self._state.phase = IDLE
                 self._state.detail = ""

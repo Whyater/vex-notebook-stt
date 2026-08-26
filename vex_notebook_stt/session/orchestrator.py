@@ -15,6 +15,42 @@ def _noop(_msg: str) -> None:
     pass
 
 
+# A real conversation runs 120-150 words a minute. Anything under this over a recording
+# of meaningful length means the microphone, not the meeting, was the quiet one.
+MIN_WORDS_PER_MINUTE = 25
+MIN_SECONDS_TO_JUDGE = 120
+
+
+def audio_duration_seconds(audio_path: Path) -> float:
+    try:
+        import soundfile as sf
+
+        with sf.SoundFile(str(audio_path)) as f:
+            return len(f) / f.samplerate
+    except Exception:
+        return 0.0
+
+
+def coverage_warning(word_count: int, duration_seconds: float) -> str | None:
+    """Flag a recording that captured far less speech than its length implies.
+
+    A thin transcript is indistinguishable from a quiet meeting unless we say
+    something, and the most common cause has a very specific fix.
+    """
+    if duration_seconds < MIN_SECONDS_TO_JUDGE:
+        return None
+    per_minute = word_count / (duration_seconds / 60)
+    if per_minute >= MIN_WORDS_PER_MINUTE:
+        return None
+    minutes, seconds = divmod(int(duration_seconds), 60)
+    return (
+        f"Recorded {minutes}m {seconds:02d}s but only picked up {word_count} "
+        f"word{'' if word_count == 1 else 's'}. If the MacBook lid was closed, the "
+        "built-in microphone is disconnected in hardware and records silence — keep "
+        "the lid open, or plug in an external mic."
+    )
+
+
 def process_audio_into_session(
     db: Database,
     session_id: int,
@@ -22,6 +58,7 @@ def process_audio_into_session(
     cfg: Config,
     progress: Progress = _noop,
     delete_source: bool = True,
+    on_warning: Progress = _noop,
 ) -> int:
     """Transcribe an audio file, identify speakers, persist segments and a notebook draft.
 
@@ -34,6 +71,7 @@ def process_audio_into_session(
     # Normalize once: guarantees 16kHz mono for the speaker model and lets us accept
     # any format Whisper can read (m4a phone memos, mp3, …), not just what libsndfile opens.
     work_path, is_temp = ensure_wav16k(audio_path)
+    duration_seconds = audio_duration_seconds(work_path)
 
     try:
         progress(f"Loading Whisper model ({cfg.stt_model})…")
@@ -68,6 +106,13 @@ def process_audio_into_session(
     finally:
         if is_temp:
             work_path.unlink(missing_ok=True)
+
+    warning = coverage_warning(sum(len(text.split()) for _speaker, text in utterances),
+                               duration_seconds)
+    if warning:
+        db.set_session_notes(session_id, warning)
+        progress(warning)
+        on_warning(warning)
 
     if not utterances:
         # Never hand an empty transcript to a language model: asked to fill in
