@@ -1,0 +1,369 @@
+from __future__ import annotations
+
+from contextlib import asynccontextmanager
+from dataclasses import asdict
+from typing import Optional
+
+from fastapi import FastAPI, HTTPException
+from pydantic import BaseModel
+from fastapi.middleware.cors import CORSMiddleware
+
+from . import llm_runtime
+from .config import Config
+from .session import live
+from .storage.db import Database
+
+@asynccontextmanager
+async def _lifespan(_app: FastAPI):
+    # Bring the local language model up alongside the engine, on a worker thread so a
+    # slow start never delays recording. Without it drafts silently fall back to the
+    # rule-based writer.
+    if _autostart_llm_enabled():
+        llm_runtime.ensure_running_async()
+    yield
+    # Runs on graceful shutdown (the app sends SIGTERM on quit). A plain signal
+    # handler doesn't work here: uvicorn installs its own and replaces it.
+    _release_recording_resources()
+    llm_runtime.shutdown()
+
+
+def _autostart_llm_enabled() -> bool:
+    return bool(getattr(Config.load(), "autostart_llm", True))
+
+
+app = FastAPI(title="VEX Notebook STT API", lifespan=_lifespan)
+
+# The SwiftUI app talks to this over localhost only; CORS is permissive
+# because it's a local loopback API, not something exposed to the network.
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+def _db() -> Database:
+    cfg = Config.load()
+    return Database(cfg.db_path)
+
+
+@app.get("/health")
+def health():
+    """Report database reachability too — a running server with an unusable
+    database would otherwise look healthy while every other endpoint fails."""
+    cfg = Config.load()
+    try:
+        with Database(cfg.db_path) as database:
+            database.list_sessions(limit=1)
+        return {"status": "ok", "db_path": cfg.db_path}
+    except Exception as exc:
+        return {
+            "status": "error",
+            "db_path": cfg.db_path,
+            "detail": f"Can't open the database at {cfg.db_path}: {exc}",
+        }
+
+
+@app.get("/sessions")
+def list_sessions(limit: int = 50, status: Optional[str] = None):
+    with _db() as database:
+        sessions = database.list_sessions(limit=limit, status=status)
+        counts = database.segment_counts([s.id for s in sessions])
+        return [{**asdict(s), "segment_count": counts[s.id]} for s in sessions]
+
+
+@app.get("/sessions/{session_id}")
+def get_session(session_id: int):
+    with _db() as database:
+        s = database.get_session(session_id)
+        if not s:
+            raise HTTPException(status_code=404, detail="Session not found")
+        segments = [asdict(seg) for seg in database.get_segments(session_id)]
+        entry = database.get_latest_notebook_entry(session_id)
+        return {
+            "session": asdict(s),
+            "segments": segments,
+            "notebook_entry": asdict(entry) if entry else None,
+            "duration_ms": database.session_duration_ms(session_id),
+        }
+
+
+@app.delete("/sessions/{session_id}")
+def delete_session(session_id: int):
+    # Deleting the session that's mid-recording leaves the engine writing transcript
+    # rows against an id that no longer exists, and stuck believing it's still busy.
+    live_status = live.controller.status()
+    if live_status["session_id"] == session_id and live_status["phase"] in ("recording", "processing"):
+        raise HTTPException(
+            status_code=409,
+            detail="That session is still being recorded. Stop it first.",
+        )
+    with _db() as database:
+        if not database.get_session(session_id):
+            raise HTTPException(status_code=404, detail="Session not found")
+        database.delete_session(session_id)
+        return {"deleted": session_id}
+
+
+@app.post("/sessions/repair")
+def repair_sessions():
+    """Clear sessions left mid-flight, so a crash can't block recording forever.
+
+    Without this the only fix is the CLI, which defeats the point of the app.
+    """
+    cleared = []
+    with _db() as database:
+        for status in ("recording", "transcribing", "structuring"):
+            for s in database.list_sessions(limit=100, status=status):
+                database.end_session(s.id, status="error")
+                cleared.append(s.id)
+    return {"cleared": cleared}
+
+
+@app.get("/speakers")
+def list_speakers(active_only: bool = False):
+    with _db() as database:
+        return [
+            {**asdict(sp), "embedding": None}  # never ship raw embedding bytes over the API
+            for sp in database.list_speakers(active_only=active_only)
+        ]
+
+
+@app.get("/speakers/{name}/variants")
+def speaker_variants(name: str):
+    with _db() as database:
+        speaker = database.get_speaker_by_name(name)
+        if not speaker:
+            raise HTTPException(status_code=404, detail="Speaker not found")
+        return [
+            {"label": v["label"], "sample_count": v["sample_count"], "created_at": v["created_at"]}
+            for v in database.list_speaker_variants(speaker.id)
+        ]
+
+
+@app.delete("/speakers/{name}/variants/{label}")
+def delete_speaker_variant(name: str, label: str):
+    if label == "default":
+        raise HTTPException(status_code=409, detail="The default profile can't be removed.")
+    with _db() as database:
+        speaker = database.get_speaker_by_name(name)
+        if not speaker:
+            raise HTTPException(status_code=404, detail="Speaker not found")
+        if not database.delete_speaker_variant(speaker.id, label):
+            raise HTTPException(status_code=404, detail="No such voice profile")
+        return {"removed": label}
+
+
+@app.post("/speakers/{name}/deactivate")
+def deactivate_speaker(name: str):
+    with _db() as database:
+        if not database.get_speaker_by_name(name):
+            raise HTTPException(status_code=404, detail="Speaker not found")
+        database.set_speaker_active(name, False)
+        return {"name": name, "active": False}
+
+
+@app.get("/llm/status")
+def llm_status():
+    """What the draft writer will be: a local model, or the rule-based fallback."""
+    cfg = Config.load()
+    from .structuring.ollama_structurer import OllamaStructurer
+    from .structuring.openai_compat_structurer import OpenAICompatStructurer
+
+    for candidate in (
+        OpenAICompatStructurer(url=cfg.openai_compat_url, model=cfg.openai_compat_model or None),
+        OllamaStructurer(url=cfg.ollama_url, model=cfg.ollama_model),
+    ):
+        if candidate.available():
+            return {"ready": True, "model": candidate.source.split(":", 1)[-1],
+                    "detail": llm_runtime.status()}
+    return {"ready": False, "model": None, "detail": llm_runtime.status()}
+
+
+@app.get("/config")
+def get_config():
+    cfg = Config.load()
+    return cfg.__dict__
+
+
+# ---- live recording control (used by the macOS app so nothing needs a terminal) ----
+
+
+class StartRecording(BaseModel):
+    title: str | None = None
+
+
+class StartEnrollment(BaseModel):
+    name: str
+    # Which version of this person's voice is being recorded: default, sick, whisper…
+    label: str = "default"
+
+
+@app.get("/recording/status")
+def recording_status():
+    return live.controller.status()
+
+
+@app.post("/recording/start")
+def recording_start(body: StartRecording):
+    if live.enrollment.status()["active"]:
+        raise HTTPException(status_code=409, detail="Finish enrolling the voice first.")
+    try:
+        return live.controller.start(body.title, Config.load())
+    except Exception as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+
+
+@app.post("/recording/stop")
+def recording_stop():
+    try:
+        return live.controller.stop(Config.load())
+    except Exception as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+
+
+@app.post("/recording/acknowledge")
+def recording_acknowledge():
+    return live.controller.acknowledge()
+
+
+@app.post("/recording/clear-warnings")
+def recording_clear_warnings():
+    return live.controller.clear_warnings()
+
+
+@app.get("/enrollment/status")
+def enrollment_status():
+    return live.enrollment.status()
+
+
+@app.post("/enrollment/start")
+def enrollment_start(body: StartEnrollment):
+    name = body.name.strip()
+    if not name:
+        raise HTTPException(status_code=422, detail="A name is required.")
+    if live.controller.is_busy():
+        raise HTTPException(status_code=409, detail="Finish the current recording first.")
+    try:
+        return live.enrollment.start(name, body.label)
+    except Exception as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+
+
+@app.post("/enrollment/stop")
+def enrollment_stop():
+    try:
+        return live.enrollment.stop(Config.load())
+    except Exception as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+
+
+@app.post("/enrollment/cancel")
+def enrollment_cancel():
+    return live.enrollment.cancel()
+
+
+@app.post("/enrollment/acknowledge")
+def enrollment_acknowledge():
+    return live.enrollment.acknowledge()
+
+
+def _release_recording_resources() -> None:
+    """Finalize anything in flight so a shutdown mid-recording is recoverable.
+
+    Stopping the recorder writes a valid WAV header, and marking the session as failed
+    keeps it from blocking the next recording as a permanently 'recording' row. The
+    audio is left on disk so it can be recovered with `record import`.
+    """
+    from .session import live
+    from .session.orchestrator import session_audio_path
+
+    controller = live.controller
+    recorder = controller._recorder
+    controller._recorder = None
+    session_id = controller._state.session_id
+    pending = controller._pending_path
+
+    if recorder is not None:
+        try:
+            recorder.stop()
+        except Exception:
+            pass
+    if session_id is not None:
+        try:
+            if pending is not None and pending.exists():
+                pending.replace(session_audio_path(session_id))
+            with Database(Config.load().db_path) as db:
+                if db.get_session(session_id) and db.get_session(session_id).status == "recording":
+                    db.end_session(session_id, status="error")
+        except Exception:
+            pass
+    try:
+        live.enrollment.cancel()
+    except Exception:
+        pass
+
+
+def _parent_is_alive(pid: int) -> bool:
+    """Is the process that launched us still running?
+
+    `os.kill(pid, 0)` is the usual POSIX probe, but on Windows os.kill ignores the
+    signal and calls TerminateProcess — it would kill the very app we're watching.
+    """
+    import os
+    import sys
+
+    if sys.platform == "win32":
+        import ctypes
+
+        SYNCHRONIZE = 0x00100000
+        STILL_ACTIVE = 259
+        kernel32 = ctypes.windll.kernel32
+        handle = kernel32.OpenProcess(SYNCHRONIZE | 0x0400, False, pid)  # +QUERY_LIMITED_INFORMATION
+        if not handle:
+            return False
+        try:
+            code = ctypes.c_ulong()
+            if kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
+                return code.value == STILL_ACTIVE
+            return True
+        finally:
+            kernel32.CloseHandle(handle)
+
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
+
+
+def _watch_parent(parent_pid: int, interval: float = 2.0) -> None:
+    """Exit when the process that launched us goes away.
+
+    The macOS app starts this engine as a child, but macOS does not kill children
+    when a parent exits — so without this, quitting (or force-quitting, or crashing)
+    the app would leave an engine holding the port and the microphone forever.
+    """
+    import os
+    import time
+
+    while True:
+        time.sleep(interval)
+        if not _parent_is_alive(parent_pid):
+            # Parent is gone. Release the mic and finalize in-flight work, then exit
+            # hard so uvicorn's shutdown can't block on anything.
+            _release_recording_resources()
+            llm_runtime.shutdown()
+            os._exit(0)
+
+
+def run(host: str = "127.0.0.1", port: int = 8756, parent_pid: int | None = None) -> None:
+    import os
+    import threading
+
+    import uvicorn
+
+    if parent_pid:
+        threading.Thread(target=_watch_parent, args=(parent_pid,), daemon=True).start()
+    uvicorn.run(app, host=host, port=port, log_level="warning")
