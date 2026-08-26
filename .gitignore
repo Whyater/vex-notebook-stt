@@ -1,0 +1,26 @@
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+
+# Never commit session data or recordings
+*.db
+*.db-wal
+*.db-shm
+*.wav
+*.aiff
+*.m4a
+
+# Swift build output
+VexNotebookApp/.build/
+
+# macOS
+.DS_Store
+
+# Generated app icon (rebuild with scripts: python VexNotebookApp/make_icon.py)
+VexNotebookApp/AppIcon.iconset/
+
+# Python build artifacts
+build/
+dist/
