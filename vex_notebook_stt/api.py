@@ -23,11 +23,41 @@ async def _lifespan(_app: FastAPI):
     # rule-based writer.
     if _autostart_llm_enabled():
         llm_runtime.ensure_running_async()
+    # Retained audio is only useful for a couple of days; sweep it on startup so it
+    # can't quietly accumulate for anyone who never runs `gc` by hand.
+    _sweep_expired_audio()
     yield
     # Runs on graceful shutdown (the app sends SIGTERM on quit). A plain signal
     # handler doesn't work here: uvicorn installs its own and replaces it.
     _release_recording_resources()
     llm_runtime.shutdown()
+
+
+def _sweep_expired_audio() -> None:
+    try:
+        with Database(Config.load().db_path) as database:
+            for row in database.list_expired_audio():
+                if row["file_path"]:
+                    Path(row["file_path"]).unlink(missing_ok=True)
+                database.mark_audio_deleted(row["session_id"])
+    except Exception:
+        pass  # never let housekeeping stop the engine from starting
+
+    # Scratch files from a run that was interrupted before its rename. Nothing tracks
+    # these, so without this they sit in the cache forever. Only touch ones older than
+    # a day, so a recording in flight is never pulled out from under itself.
+    try:
+        import os
+        import time
+
+        from .session.orchestrator import session_audio_path
+
+        cutoff = time.time() - 24 * 3600
+        for stale in session_audio_path(0).parent.glob("pending-*.wav"):
+            if stale.stat().st_mtime < cutoff and f"-{os.getpid()}." not in stale.name:
+                stale.unlink(missing_ok=True)
+    except Exception:
+        pass
 
 
 def _autostart_llm_enabled() -> bool:
@@ -104,11 +134,16 @@ def get_session(session_id: int):
             raise HTTPException(status_code=404, detail="Session not found")
         segments = [asdict(seg) for seg in database.get_segments(session_id)]
         entry = database.get_latest_notebook_entry(session_id)
+        retention = database.get_audio_retention(session_id)
+        audio_path = retention["file_path"] if retention else None
         return {
             "session": asdict(s),
             "segments": segments,
             "notebook_entry": asdict(entry) if entry else None,
             "duration_ms": database.session_duration_ms(session_id),
+            # Present while the raw audio is still retained, so a thin transcript can
+            # be re-run instead of being the only record.
+            "audio_path": audio_path if audio_path and Path(audio_path).exists() else None,
         }
 
 

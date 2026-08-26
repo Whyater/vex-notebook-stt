@@ -89,6 +89,16 @@ class Database:
                 "UPDATE sessions SET structurer_used = ? WHERE id = ?", (structurer_used, session_id)
             )
 
+    def set_session_notes(self, session_id: int, notes: str | None) -> None:
+        with self.transaction() as conn:
+            conn.execute("UPDATE sessions SET notes = ? WHERE id = ?", (notes, session_id))
+
+    def get_audio_retention(self, session_id: int) -> sqlite3.Row | None:
+        return self._conn.execute(
+            "SELECT * FROM audio_retention WHERE session_id = ? AND deleted_at IS NULL",
+            (session_id,),
+        ).fetchone()
+
     def get_session(self, session_id: int) -> Session | None:
         row = self._conn.execute("SELECT * FROM sessions WHERE id = ?", (session_id,)).fetchone()
         return Session(**dict(row)) if row else None
@@ -124,6 +134,11 @@ class Database:
         return row["d"] or 0
 
     def delete_session(self, session_id: int) -> None:
+        # Remove retained audio too: the row cascades away, so nothing would ever
+        # come back to clean the file up and it would sit there forever.
+        row = self.get_audio_retention(session_id)
+        if row and row["file_path"]:
+            Path(row["file_path"]).unlink(missing_ok=True)
         with self.transaction() as conn:
             conn.execute("DELETE FROM sessions WHERE id = ?", (session_id,))
 

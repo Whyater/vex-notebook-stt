@@ -36,7 +36,10 @@ class Config:
     # Any OpenAI-compatible local server (LM Studio, llama.cpp). Empty model = use whatever is loaded.
     openai_compat_url: str = "http://localhost:1234/v1"
     openai_compat_model: str = ""
-    retain_audio_hours: float = 0.0  # 0 = delete immediately after transcription
+    # Keep the raw audio for a couple of days. When a recording comes back thin there
+    # is otherwise no way to tell a microphone problem from a quiet meeting, and no way
+    # to re-run it: the only copy is already gone. Set to 0 to delete immediately.
+    retain_audio_hours: float = 48.0
     autostart_llm: bool = True       # start LM Studio with the engine, stop it on exit
 
     @classmethod
