@@ -183,12 +183,20 @@ function renderNav() {
 
   $("speaker-list").querySelectorAll("[data-speaker]").forEach((el) => {
     const name = el.dataset.speaker;
+    const speaker = state.speakers.find((s) => s.name === name);
     const open = (e) => {
       e.preventDefault();
-      contextMenu(e, [
+      const items = [
         { label: `Reinforce ${name}'s voice…`, action: () => enrollDialog(name) },
         { label: "Voice conditions…", action: () => variantsDialog(name) },
-      ]);
+      ];
+      if (speaker && speaker.active) {
+        items.push({
+          label: `Retire ${name}`, danger: true,
+          action: () => retireSpeaker(name),
+        });
+      }
+      contextMenu(e, items);
     };
     el.onclick = open;
     el.oncontextmenu = open;
@@ -278,6 +286,9 @@ function renderContent() {
     navigator.clipboard.writeText(transcriptText(d)).then(() => toast("Transcript copied"));
   };
 
+  const recheckBtn = $("recheck-btn");
+  if (recheckBtn) recheckBtn.onclick = () => recheckSession(d.session.id);
+
   // Correcting a line is also how you teach a voice, so it lives on the line itself.
   c.querySelectorAll("[data-segment]").forEach((el) => {
     el.oncontextmenu = (e) => {
@@ -359,8 +370,11 @@ function transcriptHtml(d) {
        <div><div class="who">${esc(who)}${badge}</div>
        <div class="said">${esc(seg.text)}</div></div></div>`;
   }).join("");
+  const recheck = unknown && d.audio_path
+    ? `<button class="btn" id="recheck-btn">Re-check unnamed lines</button>` : "";
   return notice + lines +
-    `<div class="actions"><button class="btn" id="copy-transcript">Copy full transcript</button></div>`;
+    `<div class="actions"><button class="btn" id="copy-transcript">Copy full transcript</button>
+     ${recheck}</div>`;
 }
 
 function draftText(d) {
@@ -620,6 +634,38 @@ function confirmDelete(id) {
       await refresh();
     };
   });
+}
+
+async function retireSpeaker(name) {
+  dialog(`<div class="body">
+      <h2>Retire ${esc(name)}?</h2>
+      <div class="desc">They won't be matched in new recordings. Their name stays on
+        every transcript they're already in, and nothing is deleted.</div>
+    </div>
+    <div class="foot">
+      <button class="btn" id="cancel">Cancel</button>
+      <button class="btn danger" id="go">Retire</button>
+    </div>`, () => {
+    $("cancel").onclick = closeDialog;
+    $("go").onclick = async () => {
+      closeDialog();
+      try {
+        await api.send(`/speakers/${encodeURIComponent(name)}/deactivate`, "POST");
+        toast(`${name} won't be matched in new recordings.`);
+      } catch (err) { toast(err.message); }
+      await refresh();
+    };
+  });
+}
+
+async function recheckSession(sessionId) {
+  try {
+    const result = await api.send(`/sessions/${sessionId}/reattribute`, "POST");
+    toast(result.attributed
+      ? `Named ${result.attributed} more line${result.attributed === 1 ? "" : "s"}.`
+      : "Nothing further matched. Try correcting one line by hand to teach the voice.");
+  } catch (err) { toast(err.message); }
+  await refresh();
 }
 
 async function assignSpeaker(sessionId, segmentId, speaker) {
