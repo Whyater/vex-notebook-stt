@@ -3,6 +3,10 @@ import Foundation
 enum APIError: LocalizedError {
     case engineUnreachable
     case badResponse(Int)
+    /// The engine refused, and said why. `code` is machine-readable (see live.py); it is
+    /// what lets the UI tell a stuck session — which clearing actually fixes — from a
+    /// microphone that won't open, which it does not.
+    case refused(status: Int, code: String?, message: String)
 
     var errorDescription: String? {
         switch self {
@@ -10,6 +14,8 @@ enum APIError: LocalizedError {
             return "Can't reach the transcription engine."
         case .badResponse(let code):
             return "The engine returned an unexpected response (\(code))."
+        case .refused(_, _, let message):
+            return message
         }
     }
 
@@ -19,8 +25,16 @@ enum APIError: LocalizedError {
             return "Start it from Terminal with:  vex-notebook serve"
         case .badResponse:
             return "Check the engine's Terminal output for details."
+        case .refused:
+            return ""
         }
     }
+}
+
+/// The body FastAPI sends with a refusal.
+private struct ErrorBody: Decodable {
+    let detail: String?
+    let code: String?
 }
 
 actor APIClient {
@@ -55,7 +69,15 @@ actor APIClient {
         do {
             let (data, response) = try await session.data(for: req)
             guard let http = response as? HTTPURLResponse else { throw APIError.engineUnreachable }
-            guard (200..<300).contains(http.statusCode) else { throw APIError.badResponse(http.statusCode) }
+            guard (200..<300).contains(http.statusCode) else {
+                // Keep the body. Throwing away the engine's explanation is what left the
+                // app guessing at why a recording wouldn't start, and guessing wrong.
+                if let body = try? JSONDecoder().decode(ErrorBody.self, from: data),
+                   let detail = body.detail {
+                    throw APIError.refused(status: http.statusCode, code: body.code, message: detail)
+                }
+                throw APIError.badResponse(http.statusCode)
+            }
             return try JSONDecoder().decode(T.self, from: data)
         } catch let error as APIError {
             throw error

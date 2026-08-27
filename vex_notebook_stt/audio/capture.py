@@ -76,14 +76,26 @@ class Recorder:
         self.out_path.parent.mkdir(parents=True, exist_ok=True)
         self._writer = threading.Thread(target=self._write_loop, daemon=True)
         self._writer.start()
-        self._stream = sd.InputStream(
-            samplerate=SAMPLE_RATE,
-            channels=CHANNELS,
-            dtype="float32",
-            device=self.device,
-            callback=self._callback,
-        )
-        self._stream.start()
+        try:
+            self._stream = sd.InputStream(
+                samplerate=SAMPLE_RATE,
+                channels=CHANNELS,
+                dtype="float32",
+                device=self.device,
+                callback=self._callback,
+            )
+            self._stream.start()
+        except BaseException:
+            # The writer is already running and blocked on the queue, holding the WAV
+            # open. Without this it leaks a thread and a file handle on every failed
+            # start — and a user who keeps pressing Record after a microphone error
+            # leaks one per press.
+            self._stream = None
+            self._queue.put(None)
+            self._writer.join(timeout=WRITER_JOIN_TIMEOUT)
+            self._writer = None
+            self.out_path.unlink(missing_ok=True)
+            raise
 
     def stop(self) -> float:
         """Stop capture, flush to disk, and return the recorded duration in seconds.

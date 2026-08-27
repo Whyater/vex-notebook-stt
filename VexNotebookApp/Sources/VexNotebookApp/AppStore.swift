@@ -175,13 +175,18 @@ final class AppStore {
             syncRecordingClock(with: status)
             await refresh()
         } catch {
-            // A session left mid-flight by a crash blocks every future recording, and
-            // the CLI used to be the only way out. Offer to clear it right here.
-            if case APIError.badResponse(409) = error {
-                stuckSessionMessage = """
-                An earlier session is still marked as recording, so a new one can't start. \
-                This usually means a previous recording was interrupted.
-                """
+            // A session left mid-flight by a crash blocks every future recording, and the
+            // CLI used to be the only way out, so it is offered as a fix right here. But
+            // only for that cause: this used to key off the 409 alone, and every other
+            // refusal — a microphone already in use, an enrolment still running — was
+            // presented as a stuck session too, with a "Clear It and Record" button that
+            // cleared nothing, failed identically, and could be pressed forever.
+            if case APIError.refused(_, let code, let message) = error {
+                if code == "stuck_session" {
+                    stuckSessionMessage = message
+                } else {
+                    actionError = message
+                }
             } else {
                 actionError = "Couldn't start recording. \(error.localizedDescription)"
             }

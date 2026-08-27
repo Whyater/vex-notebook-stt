@@ -35,6 +35,28 @@ class _State:
     warnings: list[str] = field(default_factory=list)
 
 
+class CannotStart(RuntimeError):
+    """A recording couldn't begin, with a `code` saying whether anything can fix it.
+
+    The distinction matters because the UIs offer a repair button. Only a session left
+    marked 'recording' by an interrupted run is repairable; a microphone that won't open
+    is not, and offering to "clear it and record" for that case produces a dialog that
+    can be clicked forever without ever working — which is exactly what it did.
+    """
+
+    def __init__(self, message: str, code: str):
+        super().__init__(message)
+        self.code = code
+
+
+# Codes the UIs branch on. Only STUCK_SESSION is worth offering a repair for.
+IN_PROGRESS = "in_progress"
+STUCK_SESSION = "stuck_session"
+ENROLLMENT_ACTIVE = "enrollment_active"
+MICROPHONE_UNAVAILABLE = "microphone_unavailable"
+ENGINE_ERROR = "engine_error"
+
+
 def _make_preview(cfg: Config):
     """Build the live preview, or None if it's switched off or can't be built.
 
@@ -108,7 +130,7 @@ class RecordingController:
 
         with self._lock:
             if self._state.phase in (RECORDING, PROCESSING):
-                raise RuntimeError("A recording is already in progress.")
+                raise CannotStart("A recording is already in progress.", IN_PROGRESS)
 
             # The CLI marks its session 'recording' in the shared database. Without
             # this check a GUI recording would start alongside it and both would write
@@ -116,9 +138,10 @@ class RecordingController:
             with Database(cfg.db_path) as db:
                 active = db.list_sessions(limit=1, status="recording")
             if active:
-                raise RuntimeError(
-                    f"Session {active[0].id} is already recording (started elsewhere). "
-                    "Stop it first, or run 'vex-notebook session repair' if it crashed."
+                raise CannotStart(
+                    f"Session {active[0].id} is already marked as recording. If that "
+                    "recording was interrupted, clearing it will let this one start.",
+                    STUCK_SESSION,
                 )
 
             # Open the mic before touching the database so a failure leaves no orphan row.
@@ -126,7 +149,17 @@ class RecordingController:
             pending = session_audio_path(0).with_name(f"pending-{os.getpid()}.wav")
             preview = _make_preview(cfg)
             recorder = Recorder(pending, tap=preview.tap if preview is not None else None)
-            recorder.start()
+            try:
+                recorder.start()
+            except Exception as exc:
+                # Nothing to repair here, and saying otherwise sends the user round a
+                # dialog that cannot help. Name the real cause instead.
+                raise CannotStart(
+                    "The microphone couldn't be opened. Another app may be using it, or "
+                    "macOS may be blocking access — check System Settings ▸ Privacy & "
+                    f"Security ▸ Microphone. ({exc})",
+                    MICROPHONE_UNAVAILABLE,
+                ) from exc
 
             try:
                 with Database(cfg.db_path) as db:

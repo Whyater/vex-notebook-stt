@@ -7,7 +7,7 @@ from typing import Optional
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel
 from fastapi.middleware.cors import CORSMiddleware
 
@@ -307,14 +307,27 @@ def recording_status():
     return live.controller.status()
 
 
+def _cannot_start(message: str, code: str) -> JSONResponse:
+    """A 409 that says *which* failure it is.
+
+    `detail` stays a plain string so anything already displaying it keeps working; the
+    `code` beside it is what lets a UI decide whether to offer a repair. Without it every
+    failure looked like a stuck session, and the resulting "Clear It and Record" button
+    could be pressed indefinitely against a problem clearing sessions cannot touch.
+    """
+    return JSONResponse(status_code=409, content={"detail": message, "code": code})
+
+
 @app.post("/recording/start")
 def recording_start(body: StartRecording):
     if live.enrollment.status()["active"]:
-        raise HTTPException(status_code=409, detail="Finish enrolling the voice first.")
+        return _cannot_start("Finish enrolling the voice first.", live.ENROLLMENT_ACTIVE)
     try:
         return live.controller.start(body.title, Config.load())
+    except live.CannotStart as exc:
+        return _cannot_start(str(exc), exc.code)
     except Exception as exc:
-        raise HTTPException(status_code=409, detail=str(exc))
+        return _cannot_start(str(exc), live.ENGINE_ERROR)
 
 
 @app.post("/recording/stop")

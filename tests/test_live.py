@@ -76,9 +76,11 @@ def test_refuses_to_start_while_another_process_is_recording(fake_recorder, cfg)
         db.create_session(title="CLI session")  # defaults to status='recording'
 
     controller = live.RecordingController()
-    with pytest.raises(RuntimeError, match="already recording"):
+    with pytest.raises(live.CannotStart) as raised:
         controller.start("From the app", cfg)
 
+    # The code, not the wording: it is what decides whether the UI offers to clear it.
+    assert raised.value.code == live.STUCK_SESSION
     assert all(not r.started or r.stopped for r in fake_recorder.instances)
 
 

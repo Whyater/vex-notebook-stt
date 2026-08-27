@@ -14,10 +14,15 @@ const api = {
       body: body ? JSON.stringify(body) : undefined,
     });
     if (!r.ok) {
-      let detail = `${r.status}`;
-      try { detail = (await r.json()).detail || detail; } catch (_) {}
+      let detail = `${r.status}`, code = null;
+      try {
+        const body = await r.json();
+        detail = body.detail || detail;
+        code = body.code || null;
+      } catch (_) {}
       const err = new Error(detail);
       err.status = r.status;
+      err.code = code;   // says which failure this is, when the engine knows
       throw err;
     }
     return r.json();
@@ -520,8 +525,11 @@ function newRecordingDialog() {
         state.recording = await api.send("/recording/start", "POST", { title: title || null });
         state.recStartedAt = Date.now();
       } catch (err) {
-        if (err.status === 409) stuckSessionDialog(title);
-        else toast(`Couldn't start recording. ${err.message}`);
+        // Only a session left mid-flight can be cleared. Offering that for anything
+        // else — a microphone in use, an enrollment running — gives a button that can
+        // be pressed forever without ever working, and hides what actually went wrong.
+        if (err.code === "stuck_session") stuckSessionDialog(title, err.message);
+        else toast(err.message || "Couldn't start recording.");
       } finally {
         state.busyStarting = false;
         await refresh();
@@ -533,11 +541,11 @@ function newRecordingDialog() {
   });
 }
 
-function stuckSessionDialog(title) {
+function stuckSessionDialog(title, detail) {
   dialog(`<div class="body">
       <h2>A session is still open</h2>
-      <div class="desc">An earlier session is still marked as recording, so a new one can't
-        start. This usually means a previous recording was interrupted.</div>
+      <div class="desc">${esc(detail || `An earlier session is still marked as recording, so a
+        new one can't start. This usually means a previous recording was interrupted.`)}</div>
     </div>
     <div class="foot">
       <button class="btn" id="cancel">Cancel</button>
@@ -550,7 +558,11 @@ function stuckSessionDialog(title) {
         await api.send("/sessions/repair", "POST");
         state.recording = await api.send("/recording/start", "POST", { title: title || null });
         state.recStartedAt = Date.now();
-      } catch (err) { toast(`Couldn't clear it. ${err.message}`); }
+      } catch (err) {
+        // Clearing didn't unblock it, so the cause was never a stuck session. Say what
+        // the engine actually reported rather than offering the same dead end again.
+        toast(err.message || "Couldn't start recording.");
+      }
       await refresh();
     };
   });
