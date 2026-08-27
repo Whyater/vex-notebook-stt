@@ -182,40 +182,57 @@ a Fluent-styled interface in a browser window instead of a native app.
 
 ### Install
 
-1. Install [Python 3.11](https://www.python.org/downloads/) — tick **Add python.exe to
-   PATH** during setup.
-2. Install [LM Studio](https://lmstudio.ai) and download one chat model.
-3. Clone this repository, open PowerShell in the folder, and run:
+Clone the repository, open PowerShell in that folder, and run one command:
 
 ```powershell
-.\scripts\install_engine.ps1
+.\install.ps1
 ```
 
-That installs to `%LOCALAPPDATA%\VEXNotebook\engine` and puts a **VEX Notebook**
-shortcut on your Desktop. Double-click it — a console window stays open while the app
-runs in your browser.
+That's the whole install. It:
 
-### On a low-spec laptop
+- installs Python 3.11 with winget if you don't have it
+- installs LM Studio the same way
+- sets up the engine in `%LOCALAPPDATA%\VEXNotebook\engine`
+- downloads the speech models up front, so your first recording isn't slow
+- puts a **VEX Notebook** shortcut on your Desktop and in the Start Menu
+
+Then open LM Studio once and download a chat model (`gemma-3-4b` is a good default), and
+launch **VEX Notebook** from the Start Menu. The interface opens in your browser; a small
+console window stays open behind it while the app runs.
+
+If PowerShell refuses to run the script, Windows is blocking downloaded files. Allow it
+for this session only:
 
 ```powershell
-vex-notebook config set stt_model tiny.en
+Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
 ```
 
-and load a 1–3B model in LM Studio (Llama 3.2 3B, Qwen2.5 3B, or Phi-3.5 mini). `tiny.en`
-transcribes several times faster than real time on modest hardware, at some cost in
-accuracy on noisy audio; `base.en` is a good middle ground if the machine can manage it.
+Options: `.\install.ps1 -SkipLMStudio` or `-SkipModelDownload` if you'd rather handle
+those yourself.
+
+### Why it installs quickly
+
+PyTorch publishes a CUDA build as the Windows default, which pulls in well over a
+gigabyte of GPU libraries — cuDNN alone is about 740 MB. Everything here runs on the CPU,
+so the installer pulls from PyTorch's CPU-only index instead. That's roughly 200 MB
+rather than 2 GB, and it's the difference between a long install and a short one.
+
+The speech models (~500 MB) are fetched during install rather than on first use, so the
+first time you press Record it starts immediately.
 
 ### What's verified, and what isn't
 
-Honest status, because it matters more than a checkmark:
+Honest status, because it matters more than a checkmark.
 
-- **Verified:** the whole engine — recording, transcription, speaker matching and
-  reinforcement, draft writing, storage — plus the browser interface, all exercised on
-  macOS against the same code Windows runs. Windows-specific branches (process
-  supervision, LM Studio discovery, filename safety) have targeted tests.
-- **Not yet verified on real hardware:** microphone capture through WASAPI, and the
-  PowerShell installer end-to-end. Both are standard paths that `sounddevice` and `venv`
-  handle routinely, but neither has been run on an actual Windows machine.
+**Verified:** the browser interface has every feature the macOS app has, and two the app
+doesn't — viewing and removing a person's voice conditions, and retiring a teammate. All
+of it was driven and checked in a browser against the same engine Windows runs. Both
+installer scripts are parsed and their platform-independent logic executed with
+PowerShell 7.
+
+**Not verified on real hardware:** microphone capture through WASAPI, and the installer
+run end to end — winget behaviour, the PATH refresh after installing Python, and shortcut
+creation. Those paths are ordinary, but no Windows machine has run them.
 
 If something breaks on Windows, `%LOCALAPPDATA%\VEXNotebook\engine` can be deleted and
 reinstalled safely — your notebook database lives elsewhere and isn't touched.
