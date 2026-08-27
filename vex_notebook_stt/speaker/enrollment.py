@@ -35,7 +35,9 @@ def enroll_from_microphone(
     try:
         return enroll_from_file(db, name, tmp, progress=progress, label=label)
     finally:
-        tmp.unlink(missing_ok=True)
+        from ..audio.decode import discard
+
+        discard(tmp)
 
 
 def enroll_from_file(
@@ -47,7 +49,7 @@ def enroll_from_file(
     Repeating a label sharpens that variant; a new label adds one, so an unwell or
     whispered voice can be recognised without degrading the normal profile.
     """
-    from ..audio.decode import ensure_wav16k
+    from ..audio.decode import discard, ensure_wav16k
     from .ecapa import _load_encoder, embed_file
 
     progress("Computing voice profile…")
@@ -57,7 +59,7 @@ def enroll_from_file(
         embedding = embed_file(encoder, work_path)
     finally:
         if is_temp:
-            work_path.unlink(missing_ok=True)
+            discard(work_path)
 
     label = (label or "default").strip().lower() or "default"
     existing = db.get_speaker_by_name(name)

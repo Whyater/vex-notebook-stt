@@ -198,7 +198,9 @@ That's the whole install. It:
 
 Then open LM Studio once and download a chat model (`gemma-3-4b` is a good default), and
 launch **VEX Notebook** from the Start Menu. The interface opens in your browser; a small
-console window stays open behind it while the app runs.
+console window stays open behind it while the app runs. Leave it open — it's also where
+any error message appears, and it waits for a keypress rather than vanishing if the
+engine fails to start.
 
 If PowerShell refuses to run the script, Windows is blocking downloaded files. Allow it
 for this session only:
@@ -220,19 +222,44 @@ rather than 2 GB, and it's the difference between a long install and a short one
 The speech models (~500 MB) are fetched during install rather than on first use, so the
 first time you press Record it starts immediately.
 
+### On a low-spec laptop
+
+```powershell
+vex-notebook config set stt_model tiny.en
+```
+
+and load a 1–3B model in LM Studio (Llama 3.2 3B, Qwen2.5 3B, or Phi-3.5 mini). `tiny.en`
+transcribes several times faster than real time on modest hardware, at some cost in
+accuracy on noisy audio; `base.en` is a good middle ground if the machine can manage it.
+
+### If the install fails
+
+The installer stops at the first real failure and says which step it was — it will not
+leave you with a shortcut to an engine that isn't there. Run it again once you've fixed
+the cause; a half-built environment is detected and rebuilt rather than reused.
+
 ### What's verified, and what isn't
 
 Honest status, because it matters more than a checkmark.
 
 **Verified:** the browser interface has every feature the macOS app has, and two the app
 doesn't — viewing and removing a person's voice conditions, and retiring a teammate. All
-of it was driven and checked in a browser against the same engine Windows runs. Both
-installer scripts are parsed and their platform-independent logic executed with
-PowerShell 7.
+of it was driven and checked in a browser against the same engine Windows runs.
 
-**Not verified on real hardware:** microphone capture through WASAPI, and the installer
-run end to end — winget behaviour, the PATH refresh after installing Python, and shortcut
-creation. Those paths are ordinary, but no Windows machine has run them.
+`install.ps1` parses under PowerShell 7 and passes PSScriptAnalyzer with no errors. Its
+functions are lifted out of the script and executed against real interpreters and real
+`pip`: the exit-code checking (including that stderr output alone is not treated as a
+failure), the Python discovery, the LM Studio discovery, the launcher text, and the
+step-2 environment logic — a half-built environment is detected and rebuilt rather than
+reused, a failing `pip` aborts the install, and the post-install check rejects an engine
+that resolves outside the runtime directory or is missing any extra.
+
+**Not verified on real hardware:** microphone capture through WASAPI, and the Windows-only
+API calls — `winget`, the PATH refresh it makes necessary, the OEM-code-page write of the
+launcher, and `WScript.Shell` shortcut creation. Those paths are ordinary, but no Windows
+machine has run them.
+
+The macOS installer has been run end to end, including its recovery path.
 
 If something breaks on Windows, `%LOCALAPPDATA%\VEXNotebook\engine` can be deleted and
 reinstalled safely — your notebook database lives elsewhere and isn't touched.

@@ -420,9 +420,21 @@ def _parent_is_alive(pid: int) -> bool:
         import ctypes
 
         SYNCHRONIZE = 0x00100000
+        # LIMITED, not PROCESS_QUERY_INFORMATION (0x0400): the full right is refused
+        # across integrity levels, and a refusal here reads as "parent is gone" and
+        # shuts the engine down underneath a perfectly healthy app.
+        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
         STILL_ACTIVE = 259
         kernel32 = ctypes.windll.kernel32
-        handle = kernel32.OpenProcess(SYNCHRONIZE | 0x0400, False, pid)  # +QUERY_LIMITED_INFORMATION
+        # Declare the signatures: a HANDLE is pointer-sized, and ctypes would otherwise
+        # truncate it to a 32-bit int on 64-bit Windows.
+        kernel32.OpenProcess.restype = ctypes.c_void_p
+        kernel32.OpenProcess.argtypes = (ctypes.c_ulong, ctypes.c_int, ctypes.c_ulong)
+        kernel32.GetExitCodeProcess.restype = ctypes.c_int
+        kernel32.GetExitCodeProcess.argtypes = (ctypes.c_void_p, ctypes.POINTER(ctypes.c_ulong))
+        kernel32.CloseHandle.argtypes = (ctypes.c_void_p,)
+
+        handle = kernel32.OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
         if not handle:
             return False
         try:
@@ -435,6 +447,13 @@ def _parent_is_alive(pid: int) -> bool:
 
     try:
         os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        # EPERM means the process exists but belongs to someone else — only a lookup
+        # failure means it is gone. Reading this as "parent died" would shut the engine
+        # down mid-recording, which is the same mistake the Windows branch above avoids.
         return True
     except OSError:
         return False

@@ -64,7 +64,7 @@ def process_audio_into_session(
 
     Returns the number of transcript segments written.
     """
-    from ..audio.decode import ensure_wav16k
+    from ..audio.decode import discard, ensure_wav16k
 
     db.set_session_status(session_id, "transcribing")
 
@@ -105,7 +105,7 @@ def process_audio_into_session(
             progress(f"  [{utt.start_ms/1000:6.1f}s] {speaker_label or 'Unknown'}: {utt.text[:70]}")
     finally:
         if is_temp:
-            work_path.unlink(missing_ok=True)
+            discard(work_path)
 
     warning = coverage_warning(sum(len(text.split()) for _speaker, text in utterances),
                                duration_seconds)

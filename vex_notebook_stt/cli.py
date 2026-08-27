@@ -31,9 +31,14 @@ def _friendly_time(iso: Optional[str]) -> str:
     from datetime import datetime
 
     try:
-        return datetime.fromisoformat(iso).astimezone().strftime("%b %d, %Y at %-I:%M %p")
+        local = datetime.fromisoformat(iso).astimezone()
     except ValueError:
         return iso
+    # Build the hour by hand rather than with %-I: the "-" padding flag is a glibc
+    # extension, and Windows' strftime rejects the whole format string, which would
+    # quietly drop every timestamp back to raw ISO text.
+    hour = local.hour % 12 or 12
+    return f"{local.strftime('%b %d, %Y')} at {hour}:{local.strftime('%M %p')}"
 
 
 def _friendly_duration(ms: int) -> str:
