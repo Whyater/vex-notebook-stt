@@ -242,6 +242,43 @@ extension String {
 
 // MARK: - Live recording
 
+/// One provisional line of the running transcript shown while recording.
+///
+/// Provisional is the operative word: this comes from a smaller model working a few
+/// seconds at a time, it is never stored, and it is discarded the moment recording
+/// stops. The transcript that gets kept is re-made from the whole recording afterwards.
+struct LiveLine: Codable, Identifiable, Hashable {
+    /// Monotonic and never reused, so the view can append only what it hasn't shown.
+    let id: Int
+    let speaker: String?
+    let text: String
+    let atSeconds: Double
+    let confidence: Double?
+
+    enum CodingKeys: String, CodingKey {
+        case id = "seq"
+        case speaker, text, confidence
+        case atSeconds = "at_seconds"
+    }
+
+    /// The engine says "Unknown" when no enrolled voice matched well enough. It refuses
+    /// to guess, and so does this.
+    var isUnknown: Bool { speaker == "Unknown" }
+}
+
+struct LiveTranscript: Codable {
+    let status: String
+    let note: String
+    let lines: [LiveLine]
+
+    var isWarming: Bool { status == "warming" }
+    var isUnavailable: Bool { status == "unavailable" }
+    /// Recording with the preview switched off — distinct from "not recording", and
+    /// distinct from "still loading". A UI that conflates them sits on a spinner for
+    /// the whole session.
+    var isOff: Bool { status == "off" }
+}
+
 struct RecordingStatus: Codable {
     let phase: String
     let sessionID: Int?
@@ -251,17 +288,20 @@ struct RecordingStatus: Codable {
     let error: String?
     let lastFinishedSession: Int?
     let warnings: [String]
+    /// Present only while the microphone is open.
+    let liveTranscript: LiveTranscript?
 
     enum CodingKeys: String, CodingKey {
         case phase, title, detail, error, warnings
         case sessionID = "session_id"
         case elapsedSeconds = "elapsed_seconds"
         case lastFinishedSession = "last_finished_session"
+        case liveTranscript = "live_transcript"
     }
 
     static let idle = RecordingStatus(
         phase: "idle", sessionID: nil, title: nil, elapsedSeconds: 0,
-        detail: "", error: nil, lastFinishedSession: nil, warnings: []
+        detail: "", error: nil, lastFinishedSession: nil, warnings: [], liveTranscript: nil
     )
 
     var isRecording: Bool { phase == "recording" }

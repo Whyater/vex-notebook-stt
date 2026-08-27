@@ -21,9 +21,17 @@ class Recorder:
     pushes into a queue, and a writer thread drains it to disk.
     """
 
-    def __init__(self, out_path: Path, device: int | str | None = None):
+    def __init__(self, out_path: Path, device: int | str | None = None, tap=None):
+        """`tap`, if given, receives a copy of every chunk *after* it is on disk.
+
+        It runs on the writer thread, not the audio callback, so a slow tap can never
+        stall capture at the driver. It must still return promptly — anything it does
+        delays the next write — so the live preview's tap only appends to a bounded
+        buffer and lets its own thread do the work.
+        """
         self.out_path = Path(out_path)
         self.device = device
+        self._tap = tap
         self._queue: queue.Queue[np.ndarray | None] = queue.Queue()
         self._stream: sd.InputStream | None = None
         self._writer: threading.Thread | None = None
@@ -56,6 +64,13 @@ class Recorder:
                     break
                 f.write(chunk)
                 self._frames += len(chunk)
+                if self._tap is not None:
+                    # The recording is already safely on disk by this point. A tap that
+                    # raises is a preview problem, never a reason to lose the session.
+                    try:
+                        self._tap(chunk)
+                    except Exception:
+                        self._tap = None
 
     def start(self) -> None:
         self.out_path.parent.mkdir(parents=True, exist_ok=True)

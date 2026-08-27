@@ -384,9 +384,18 @@ def _release_recording_resources() -> None:
     controller = live.controller
     recorder = controller._recorder
     controller._recorder = None
+    preview = controller._preview
+    controller._preview = None
     session_id = controller._state.session_id
     pending = controller._pending_path
 
+    # Stop the preview first: its worker holds a Whisper model and would otherwise keep
+    # the interpreter busy while we are trying to shut down.
+    if preview is not None:
+        try:
+            preview.stop(timeout=1.0)
+        except Exception:
+            pass
     if recorder is not None:
         try:
             recorder.stop()

@@ -29,6 +29,8 @@ const state = {
   recording: { phase: "idle" }, enrollment: { active: false, processing: false },
   tab: "draft", search: "", busyStarting: false, busyStopping: false,
   recStartedAt: null, llm: null,
+  // Highest live-preview line already on screen, so polling only appends what's new.
+  liveSeq: 0,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -99,6 +101,8 @@ async function refreshLive() {
       }
     } else {
       state.recStartedAt = null;
+      // Between recordings, so the next one starts its transcript from scratch.
+      state.liveSeq = 0;
     }
     state.enrollment = await api.get("/enrollment/status");
   } catch (_) { /* engine busy or restarting */ }
@@ -203,6 +207,90 @@ function renderNav() {
   });
 }
 
+/* The recording view: a running transcript rather than a spinner.
+ *
+ * Everything here is provisional. It is produced by a smaller model from a few seconds
+ * of audio at a time, and it is thrown away when Stop is pressed — the transcript that
+ * gets saved is re-made from the whole recording afterwards. The wording below says so,
+ * because a line that looks like a record invites being read as one.
+ *
+ * Rendered incrementally: renderContent() runs four times a second while recording, and
+ * rewriting the list that often would restart the fade on every line, drop the scroll
+ * position, and clear any text the user had selected. */
+function renderLive(r) {
+  const c = $("content");
+  const t = r.live_transcript;
+
+  if (!document.getElementById("live-panel")) {
+    c.innerHTML = `<div class="live" id="live-panel">
+        <div class="live-head">
+          <span class="pulse"></span>
+          <span class="clock" id="live-clock">0:00</span>
+          <span style="font-size:15px;font-weight:600">${esc(r.title || "Recording")}</span>
+          <span class="who" id="live-who"></span>
+        </div>
+        <div class="live-lines" id="live-lines"></div>
+        <div class="live-foot" id="live-foot"></div>
+      </div>`;
+    state.liveSeq = 0;
+  }
+
+  const secs = state.recStartedAt ? (Date.now() - state.recStartedAt) / 1000 : 0;
+  $("live-clock").textContent = clock(secs);
+
+  const box = $("live-lines");
+  const lines = (t && t.lines) || [];
+  const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 60;
+  let added = false;
+  for (const line of lines) {
+    if (line.seq <= state.liveSeq) continue;
+    state.liveSeq = line.seq;
+    const empty = box.querySelector(".live-empty");
+    if (empty) empty.remove();
+    // "Unknown" is shown as-is and styled back: the engine refuses to guess who spoke,
+    // and papering over that here would misrepresent what it actually knows.
+    const name = line.speaker
+      ? `<span class="nm ${line.speaker === "Unknown" ? "unknown" : ""}">${esc(line.speaker)}:</span>`
+      : "";
+    box.insertAdjacentHTML("beforeend",
+      `<div class="live-line">${name}<span class="tx">${esc(line.text)}</span></div>`);
+    added = true;
+  }
+  // Only follow along if the reader hasn't scrolled up to look at something.
+  if (added && atBottom) box.scrollTop = box.scrollHeight;
+
+  const status = (t && t.status) || "warming";
+  if (!box.children.length) {
+    box.innerHTML = `<div class="live-empty">${
+      status === "off"
+        ? "Talk normally — everything is being captured. Press Stop when you're done and "
+          + "the notebook draft gets written automatically."
+        : status === "unavailable"
+          ? "The live preview isn't running. Your recording is unaffected."
+          : status === "warming"
+            ? "Warming up the transcriber…"
+            : "Listening. What's said will appear here as you talk."
+    }</div>`;
+  }
+
+  const speakers = state.speakers.filter((s) => s.active).length;
+  $("live-who").textContent = status === "off"
+    ? ""
+    : speakers
+      ? `${speakers} voice${speakers === 1 ? "" : "s"} enrolled`
+      : "No voices enrolled — lines won't be named";
+
+  // The note is the warning channel and carries the detail; the empty state above only
+  // ever gives the one-line version, so the two never say the same thing twice.
+  const foot = $("live-foot");
+  const note = (t && t.note) || "";
+  foot.className = "live-foot" + (note ? " warn" : "");
+  foot.textContent = note
+    || (status === "off"
+        ? "Live preview is off — turn it on with: vex-notebook config set live_preview true"
+        : "Live preview — the saved transcript is re-made from the full recording when you stop.");
+}
+
 function renderEngineProblem(detail) {
   $("content").innerHTML = `<div class="placeholder">
      <div class="glyph">&#9888;</div>
@@ -216,14 +304,7 @@ function renderContent() {
   const r = state.recording;
 
   if (r.phase === "recording" && r.session_id === state.selectedId) {
-    const secs = state.recStartedAt ? (Date.now() - state.recStartedAt) / 1000 : 0;
-    c.innerHTML = `<div class="placeholder">
-        <div class="glyph">&#127908;</div>
-        <div class="clock" style="font-size:44px;font-weight:300">${clock(secs)}</div>
-        <h2>${esc(r.title || "Recording")}</h2>
-        <p>Talk normally — everything is being captured. Press Stop when you're done and
-           the notebook draft gets written automatically.</p>
-      </div>`;
+    renderLive(r);
     return;
   }
   if (r.phase === "processing" && r.session_id === state.selectedId) {

@@ -569,6 +569,15 @@ def models_pull():
     WhisperEngine(model_size=cfg.stt_model)
     console.print("[green]✓[/green] Whisper ready.")
 
+    # The live preview uses a second, smaller model. Fetching it here rather than on
+    # first use is the whole point of this command: at a competition there may be no
+    # network, and a preview that has to download 40 MB before it can start is worse
+    # than no preview at all.
+    if cfg.live_preview and cfg.live_preview_model != cfg.stt_model:
+        console.print(f"Downloading live preview model ({cfg.live_preview_model})…")
+        WhisperEngine(model_size=cfg.live_preview_model)
+        console.print("[green]✓[/green] Live preview ready.")
+
     try:
         from .speaker.ecapa import _load_encoder
 

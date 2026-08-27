@@ -35,6 +35,31 @@ class _State:
     warnings: list[str] = field(default_factory=list)
 
 
+def _make_preview(cfg: Config):
+    """Build the live preview, or None if it's switched off or can't be built.
+
+    Never raises: the preview is a convenience, and no failure in it is worth costing
+    someone their recording.
+    """
+    if not getattr(cfg, "live_preview", False):
+        return None
+    try:
+        from .live_transcriber import LiveTranscriber
+
+        return LiveTranscriber(cfg)
+    except Exception:
+        return None
+
+
+def _transcript_snapshot(preview, phase: str) -> dict | None:
+    """What the UIs should show in place of the old recording animation."""
+    if phase != RECORDING:
+        return None
+    if preview is None:
+        return {"status": "off", "note": "", "lines": []}
+    return preview.snapshot()
+
+
 class RecordingController:
     """Serializes one recording at a time and processes it off the request thread."""
 
@@ -44,6 +69,7 @@ class RecordingController:
         self._state = _State()
         self._recorder = None
         self._pending_path: Path | None = None
+        self._preview = None
 
     # ---- queries ----
 
@@ -51,6 +77,7 @@ class RecordingController:
         with self._lock:
             s = self._state
             elapsed = time.monotonic() - s.started_at if (s.started_at and s.phase == RECORDING) else 0.0
+            preview = self._preview
             return {
                 "phase": s.phase,
                 "session_id": s.session_id,
@@ -60,6 +87,13 @@ class RecordingController:
                 "error": s.error,
                 "last_finished_session": s.last_finished_session,
                 "warnings": list(s.warnings),
+                # Provisional text only, and only while the mic is open. It is never
+                # stored; see live_transcriber's module docstring.
+                #
+                # null means "not recording". Recording with the preview switched off is
+                # a different thing and says so: a UI that can't tell them apart sits on
+                # "warming up…" for the whole session.
+                "live_transcript": _transcript_snapshot(preview, s.phase),
             }
 
     def is_busy(self) -> bool:
@@ -90,7 +124,8 @@ class RecordingController:
             # Open the mic before touching the database so a failure leaves no orphan row.
             # Per-process filename so two engines can never share a scratch file.
             pending = session_audio_path(0).with_name(f"pending-{os.getpid()}.wav")
-            recorder = Recorder(pending)
+            preview = _make_preview(cfg)
+            recorder = Recorder(pending, tap=preview.tap if preview is not None else None)
             recorder.start()
 
             try:
@@ -100,10 +135,18 @@ class RecordingController:
                 # The mic is already open; releasing it here keeps a failed start from
                 # leaking a live stream that nothing holds a reference to.
                 recorder.stop()
+                if preview is not None:
+                    preview.stop()
                 pending.unlink(missing_ok=True)
                 raise
 
+            # Started only once the session row exists, so a failed start never leaves
+            # a preview thread running against a session that does not exist.
+            if preview is not None:
+                preview.start()
+
             self._recorder = recorder
+            self._preview = preview
             self._pending_path = pending
             self._state = _State(
                 phase=RECORDING,
@@ -128,20 +171,30 @@ class RecordingController:
             recorder = self._recorder
             session_id = self._state.session_id
             pending = self._pending_path
+            preview = self._preview
             self._state.phase = PROCESSING
             self._state.detail = "Finishing recording…"
             self._recorder = None
+            self._preview = None
 
         # Closing the audio device can take a moment (and up to several seconds if the
         # driver is slow), so hand the rest to a worker and answer immediately. Blocking
         # here made the Stop button feel dead and invited repeated clicking.
         threading.Thread(
-            target=self._finalize, args=(recorder, session_id, pending, cfg), daemon=True
+            target=self._finalize, args=(recorder, session_id, pending, cfg, preview), daemon=True
         ).start()
         return self.status()
 
-    def _finalize(self, recorder, session_id: int, pending: Path | None, cfg: Config) -> None:
+    def _finalize(
+        self, recorder, session_id: int, pending: Path | None, cfg: Config, preview=None
+    ) -> None:
         from .orchestrator import session_audio_path
+
+        # Before anything else: the preview is finished the moment capture is, and its
+        # Whisper model has to be released before the real one loads for the pass that
+        # actually counts. Nothing it produced is carried forward.
+        if preview is not None:
+            preview.stop()
 
         duration = recorder.stop()
         audio_path = session_audio_path(session_id)

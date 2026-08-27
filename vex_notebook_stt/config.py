@@ -41,6 +41,14 @@ class Config:
     # to re-run it: the only copy is already gone. Set to 0 to delete immediately.
     retain_audio_hours: float = 48.0
     autostart_llm: bool = True       # start LM Studio with the engine, stop it on exit
+    # Show a running transcript while recording. This is a preview only — it is never
+    # stored and never reaches the language model; the saved transcript is always
+    # re-made from the complete audio afterwards. Turn it off on a slow machine: it
+    # costs CPU during capture, and capture matters more than the preview does.
+    live_preview: bool = True
+    # Deliberately a smaller model than stt_model. The preview has to keep up with
+    # speech in real time; the transcript that gets kept does not, and uses stt_model.
+    live_preview_model: str = "tiny.en"
 
     @classmethod
     def load(cls, path: Path | None = None) -> "Config":

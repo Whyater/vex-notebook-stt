@@ -8,6 +8,9 @@ from ..storage.db import Database
 
 MODEL_SOURCE = "speechbrain/spkrec-ecapa-voxceleb"
 
+TARGET_RATE = 16000  # ECAPA is trained at 16kHz; feeding any other rate yields garbage embeddings
+MIN_EMBED_SECONDS = 0.5  # under this an embedding is too noisy to match against
+
 
 def _cache_dir() -> str:
     from ..config import default_cache_dir
@@ -41,7 +44,25 @@ class EcapaIdentifier:
     ) -> tuple[int | None, str | None, float | None]:
         if not self._profiles:
             return None, None, None
-        embedding = embed_segment(self._encoder, audio_path, start_ms, end_ms)
+        return self._match(embed_segment(self._encoder, audio_path, start_ms, end_ms))
+
+    def identify_array(
+        self, audio: np.ndarray, rate: int = TARGET_RATE
+    ) -> tuple[int | None, str | None, float | None]:
+        """Same decision, for audio already in memory rather than on disk.
+
+        The live preview holds recent samples in RAM instead of re-reading a WAV the
+        recorder is still appending to. It must reach the same verdict as the stored
+        transcript does — same profiles, same threshold, same refusal to guess — so
+        both paths share `_match` rather than reimplementing the comparison.
+        """
+        if not self._profiles:
+            return None, None, None
+        if len(audio) < rate * MIN_EMBED_SECONDS:
+            return None, "Unknown", None
+        return self._match(_encode(self._encoder, audio, rate))
+
+    def _match(self, embedding: np.ndarray | None) -> tuple[int | None, str | None, float | None]:
         if embedding is None:
             return None, "Unknown", None
 
@@ -62,9 +83,6 @@ def _load_encoder():
     return EncoderClassifier.from_hparams(source=MODEL_SOURCE, savedir=_cache_dir())
 
 
-TARGET_RATE = 16000  # ECAPA is trained at 16kHz; feeding any other rate yields garbage embeddings
-
-
 def embed_segment(encoder, audio_path: str | Path, start_ms: int, end_ms: int) -> np.ndarray | None:
     import soundfile as sf
 
@@ -72,7 +90,7 @@ def embed_segment(encoder, audio_path: str | Path, start_ms: int, end_ms: int) -
         rate = f.samplerate
         start = int(start_ms / 1000 * rate)
         frames = int((end_ms - start_ms) / 1000 * rate)
-        if frames < rate * 0.5:  # under half a second is too short for a reliable embedding
+        if frames < rate * MIN_EMBED_SECONDS:
             return None
         f.seek(start)
         audio = f.read(frames, dtype="float32")

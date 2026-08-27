@@ -124,6 +124,40 @@ session opens with the draft ready to **Copy** or **Export**.
 If a session captures far less speech than its length implies, the app says so and points
 at the likely cause, rather than quietly handing you a thin draft.
 
+### Watching it listen
+
+While you're recording, the window shows the conversation as it happens rather than a
+timer and a waveform:
+
+```
+Abyan:    Oh so for odom we actually have a huge issue
+Riley:    What do you mean, the tracking wheels?
+Abyan:    Yeah the vertical one keeps slipping when we hit the bar
+Unknown:  did we try the spring loading
+```
+
+Lines appear a few seconds behind the talking, grouped at natural pauses. Names come from
+the same enrolled voice profiles the saved transcript uses, and a voice it isn't sure
+about is shown as **Unknown** rather than guessed at.
+
+**This is a preview, not the transcript.** It's produced by a smaller, faster model
+working a few seconds at a time, and it's discarded the moment you press Stop — the
+transcript that gets saved is made from scratch out of the complete recording, with the
+full-size model. Expect the preview to be rougher, and don't read anything into the
+difference.
+
+It is useful for three things: seeing that the microphone is actually picking people up,
+noticing when someone isn't being recognised so you can reinforce their voice later, and
+following along if you missed something. If nothing appears for the first half minute,
+it says so — which is the earliest warning you'll get that the lid is shut and the
+built-in mic is switched off in hardware.
+
+To turn it off (worth doing on an older machine, since it costs CPU while recording):
+
+```bash
+vex-notebook config set live_preview false
+```
+
 ### Enrolling voices
 
 Transcripts say "Unknown" until the app knows who's who. Go to **File ▸ Enroll a Voice**
@@ -319,19 +353,31 @@ vex-notebook config set stt_model small.en
 | `speaker_match_threshold` | How similar a voice must be to be named; lower names more, higher says "Unknown" more |
 | `retain_audio_hours` | Hours to keep raw audio; `0` deletes it after transcription |
 | `autostart_llm` | Whether the app starts LM Studio for you |
+| `live_preview` | Show the running transcript while recording |
+| `live_preview_model` | Whisper size used for that preview only — smaller is better here |
 | `openai_compat_url` | LM Studio endpoint |
 | `ollama_model` | Ollama model, if you use Ollama instead |
 
 `base.en` is roughly real-time on a modern laptop. `small.en` is noticeably better on
 noisy shop audio and is the default.
 
+`live_preview_model` is deliberately separate from `stt_model` and defaults to `tiny.en`.
+The preview has to keep up with people talking; the transcript that gets kept does not,
+and uses `stt_model` however long that takes. Raising the preview model buys accuracy in
+text that is thrown away anyway, at the cost of CPU during capture — which is the one
+thing worth protecting while a session is being recorded.
+
 ### On an older or lower-spec Mac
 
 ```bash
 vex-notebook config set stt_model base.en
+vex-notebook config set live_preview false
 ```
 
 and load a 1–3B model in LM Studio (Llama 3.2 3B, Phi-3.5 mini, or Qwen2.5 3B).
+
+Turning the live preview off costs you nothing in the saved transcript — it only stops
+the running text during recording, and frees the CPU it was using for capture.
 
 ---
 

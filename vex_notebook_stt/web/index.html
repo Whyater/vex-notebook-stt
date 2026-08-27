@@ -180,6 +180,40 @@ h1 { font-size: 28px; font-weight: 600; margin: 0 0 6px; }
 .placeholder h2 { font-size: 20px; font-weight: 600; color: var(--text-secondary); margin: 0; }
 .placeholder p { margin: 0; max-width: 360px; font-size: 13px; }
 
+/* ---- live transcript (while recording) ---- */
+.live {
+  flex: 1; display: flex; flex-direction: column; min-height: 0;
+  padding: 18px 22px 16px; gap: 14px;
+}
+.live-head { display: flex; align-items: center; gap: 12px; flex: none; }
+.live-head .pulse {
+  width: 10px; height: 10px; border-radius: 50%; background: #e81123; flex: none;
+  animation: pulse 1.6s ease-in-out infinite;
+}
+@keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.25; } }
+.live-head .clock {
+  font-size: 26px; font-weight: 300; font-variant-numeric: tabular-nums; line-height: 1;
+}
+.live-head .who { font-size: 13px; color: var(--text-secondary); margin-left: auto; }
+.live-lines {
+  flex: 1; min-height: 0; overflow-y: auto; border: 1px solid var(--stroke);
+  border-radius: var(--radius); background: var(--layer-alt); padding: 12px 14px;
+  display: flex; flex-direction: column; gap: 9px; scroll-behavior: smooth;
+}
+.live-line { display: flex; gap: 9px; font-size: 14px; line-height: 1.45; }
+.live-line .nm { font-weight: 600; flex: none; color: var(--accent); }
+.live-line .nm.unknown { color: var(--text-tertiary); font-weight: 500; }
+.live-line .tx { color: var(--text); }
+/* New lines fade in so the eye follows the conversation rather than the redraw. */
+.live-line { animation: livein 0.25s ease-out; }
+@keyframes livein { from { opacity: 0; transform: translateY(3px); } to { opacity: 1; } }
+.live-empty {
+  margin: auto; text-align: center; color: var(--text-tertiary); font-size: 13px;
+  max-width: 340px; line-height: 1.5;
+}
+.live-foot { flex: none; font-size: 12px; color: var(--text-tertiary); text-align: center; }
+.live-foot.warn { color: var(--warn); }
+
 /* ---- dialog ---- */
 .scrim {
   position: fixed; inset: 0; background: rgba(0,0,0,0.4);

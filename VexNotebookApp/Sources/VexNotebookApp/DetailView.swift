@@ -544,38 +544,152 @@ struct EngineOfflineView: View {
 }
 
 
-/// What you see while a session is actively being captured.
+/// What you see while a session is actively being captured: the conversation as it
+/// happens, rather than a waveform and a stopwatch.
+///
+/// Everything on screen here is provisional — a smaller model's read of the last few
+/// seconds, thrown away when Stop is pressed. The footer says so, because a panel of
+/// attributed lines looks exactly like the transcript that does get kept, and the two
+/// must not be confused: this one is for following along, not for reading back.
 struct LiveRecordingView: View {
     @Environment(AppStore.self) private var store
 
+    private var transcript: LiveTranscript? { store.recording.liveTranscript }
+    private var lines: [LiveLine] { transcript?.lines ?? [] }
+
     var body: some View {
-        VStack(spacing: 18) {
-            ZStack {
-                Circle()
-                    .fill(.red.opacity(0.12))
-                    .frame(width: 96, height: 96)
-                Image(systemName: "waveform")
-                    .font(.system(size: 34))
-                    .foregroundStyle(.red)
-                    .symbolEffect(.variableColor.iterative, options: .repeating)
-            }
+        VStack(alignment: .leading, spacing: 14) {
+            header
+            transcriptBody
+            footer
+        }
+        .padding(20)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    private var header: some View {
+        HStack(spacing: 10) {
+            // phaseAnimator, not .symbolEffect: that one only drives SF Symbol images,
+            // so on a plain Circle it compiles and then does nothing at all.
+            Circle()
+                .fill(.red)
+                .frame(width: 9, height: 9)
+                .phaseAnimator([1.0, 0.25]) { view, opacity in
+                    view.opacity(opacity)
+                } animation: { _ in .easeInOut(duration: 0.8) }
 
             TimelineView(.periodic(from: .now, by: 1)) { context in
                 Text(clock(at: context.date))
-                    .font(.system(size: 44, weight: .light, design: .rounded).monospacedDigit())
+                    .font(.system(size: 26, weight: .light, design: .rounded).monospacedDigit())
             }
 
             Text(store.recording.title ?? "Recording")
-                .font(.title3.weight(.medium))
+                .font(.headline)
 
-            Text("Talk normally — everything is being captured. Press Stop when you're done "
-                 + "and the notebook draft gets written automatically.")
+            Spacer()
+
+            Text(enrolledSummary)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    @ViewBuilder
+    private var transcriptBody: some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 9) {
+                    ForEach(lines) { line in
+                        HStack(alignment: .firstTextBaseline, spacing: 7) {
+                            if let speaker = line.speaker {
+                                Text("\(speaker):")
+                                    .font(.body.weight(line.isUnknown ? .regular : .semibold))
+                                    .foregroundStyle(line.isUnknown ? AnyShapeStyle(.tertiary)
+                                                                    : AnyShapeStyle(Color.accentColor))
+                            }
+                            Text(line.text)
+                                .textSelection(.enabled)
+                        }
+                        .id(line.id)
+                        .transition(.opacity)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(12)
+            }
+            .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 8))
+            .overlay {
+                if lines.isEmpty { emptyState }
+            }
+            // Follow the conversation as it arrives. Keyed on the last id rather than
+            // the array so this fires once per new line, not on every poll.
+            .onChange(of: lines.last?.id) { _, newValue in
+                guard let newValue else { return }
+                withAnimation(.easeOut(duration: 0.2)) {
+                    proxy.scrollTo(newValue, anchor: .bottom)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var emptyState: some View {
+        if transcript?.isWarming ?? false {
+            HStack(spacing: 8) {
+                ProgressView().controlSize(.small)
+                Text("Warming up the transcriber…")
+            }
+            .font(.callout)
+            .foregroundStyle(.secondary)
+        } else {
+            Text(emptyMessage)
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: 380)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    /// No transcript at all means an engine older than this feature — the app and the
+    /// engine are installed separately, so that pairing is entirely normal after an
+    /// update. Fall back to what this screen used to say rather than spinning forever.
+    private var isPreviewAbsent: Bool { transcript == nil || (transcript?.isOff ?? false) }
+
+    private var emptyMessage: String {
+        if isPreviewAbsent {
+            return "Talk normally — everything is being captured. Press Stop when you're done "
+                 + "and the notebook draft gets written automatically."
+        }
+        if transcript?.isUnavailable ?? false {
+            return "The live preview isn't running. Your recording is unaffected."
+        }
+        return "Listening. What's said will appear here as you talk."
+    }
+
+    /// The note is the warning channel and carries the detail; `emptyMessage` only ever
+    /// gives the one-line version, so the two never say the same thing twice.
+    private var footer: some View {
+        let note = transcript?.note ?? ""
+        let fallback: String
+        if transcript == nil {
+            fallback = ""   // nothing to promise: this engine has no preview to speak of
+        } else if transcript?.isOff ?? false {
+            fallback = "Live preview is off — turn it on with: vex-notebook config set live_preview true"
+        } else {
+            fallback = "Live preview — the saved transcript is re-made from the full recording when you stop."
+        }
+        return Text(note.isEmpty ? fallback : note)
+            .font(.caption)
+            .foregroundStyle(note.isEmpty ? AnyShapeStyle(.tertiary) : AnyShapeStyle(Color.orange))
+            .multilineTextAlignment(.center)
+            .frame(maxWidth: .infinity)
+    }
+
+    private var enrolledSummary: String {
+        if isPreviewAbsent { return "" }
+        let count = store.activeSpeakers.count
+        guard count > 0 else { return "No voices enrolled — lines won't be named" }
+        return "\(count) voice\(count == 1 ? "" : "s") enrolled"
     }
 
     private func clock(at now: Date) -> String {

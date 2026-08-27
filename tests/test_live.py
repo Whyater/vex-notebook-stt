@@ -13,8 +13,9 @@ class _FakeRecorder:
 
     instances: list["_FakeRecorder"] = []
 
-    def __init__(self, path, device=None):
+    def __init__(self, path, device=None, tap=None):
         self.path = path
+        self.tap = tap
         self.started = False
         self.stopped = False
         self.driver_unresponsive = False
