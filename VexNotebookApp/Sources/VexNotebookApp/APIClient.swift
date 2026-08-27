@@ -135,6 +135,27 @@ actor APIClient {
         try await request("recording/clear-warnings", method: "POST")
     }
 
+    struct Correction: Decodable {
+        let speaker: String?
+        let learned: Bool
+        let alsoAttributed: Int
+        let detail: String
+
+        enum CodingKeys: String, CodingKey {
+            case speaker, learned, detail
+            case alsoAttributed = "also_attributed"
+        }
+    }
+
+    /// Attribute one transcript line by hand. The engine learns the voice from that
+    /// line's audio and re-checks the rest of the session against it.
+    func assignSpeaker(sessionID: Int, segmentID: Int, speaker: String?) async throws -> Correction {
+        try await request(
+            "sessions/\(sessionID)/segments/\(segmentID)", method: "PATCH",
+            body: ["speaker": speaker, "learn": true, "spread": true], timeout: 120
+        )
+    }
+
     // ---- voice enrollment ----
 
     func enrollmentStatus() async throws -> EnrollmentStatus {

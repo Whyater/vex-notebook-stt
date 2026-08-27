@@ -340,8 +340,8 @@ private struct UnattributedNotice: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text("\(count) of \(total) lines aren't attributed")
                     .font(.callout.weight(.medium))
-                Text("Enroll everyone who speaks during builds and future sessions will name "
-                     + "them automatically. Use File ▸ Enroll a Voice.")
+                Text("Right-click any line to say who spoke it — the voice is learned from "
+                     + "that line and the rest of the session is re-checked automatically.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -355,7 +355,10 @@ private struct UnattributedNotice: View {
 }
 
 private struct SegmentRow: View {
+    @Environment(AppStore.self) private var store
     let segment: TranscriptSegment
+    @State private var namingNewPerson = false
+    @State private var newName = ""
 
     private var isUncertain: Bool {
         guard let confidence = segment.confidence else { return false }
@@ -374,13 +377,18 @@ private struct SegmentRow: View {
                 HStack(spacing: 6) {
                     Text(segment.speakerName)
                         .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(segment.speakerLabel == "Unknown" ? .secondary : .primary)
-                    if let confidence = segment.confidence {
+                        .foregroundStyle(segment.isUnattributed ? .secondary : .primary)
+                    if segment.manuallySet {
+                        Image(systemName: "checkmark.seal.fill")
+                            .font(.caption2)
+                            .foregroundStyle(.tint)
+                            .help("You assigned this line")
+                    } else if let confidence = segment.confidence {
                         Text("\(Int(confidence * 100))%")
                             .font(.caption2)
                             .foregroundStyle(isUncertain ? Color.orange : Color.secondary)
                             .help(isUncertain
-                                  ? "Low confidence in who said this — verify before quoting"
+                                  ? "Low confidence in who said this — right-click to correct it"
                                   : "Speaker match confidence")
                     }
                 }
@@ -392,6 +400,91 @@ private struct SegmentRow: View {
                     .lineSpacing(2)
             }
         }
+        .contentShape(Rectangle())
+        .contextMenu { assignMenu }
+        .sheet(isPresented: $namingNewPerson) {
+            NameNewSpeakerSheet(quote: segment.text) { name in
+                Task { await store.assign(segment: segment, to: name) }
+            }
+        }
+    }
+
+    /// Correcting a line is also the fastest way to teach a voice: the engine learns
+    /// from that line's audio and re-checks the rest of the session.
+    @ViewBuilder
+    private var assignMenu: some View {
+        Section("Who said this?") {
+            ForEach(store.activeSpeakers) { speaker in
+                Button(speaker.name) {
+                    Task { await store.assign(segment: segment, to: speaker.name) }
+                }
+                .disabled(speaker.name == segment.speakerLabel)
+            }
+            Button("Someone else…") { namingNewPerson = true }
+        }
+        if !segment.isUnattributed {
+            Divider()
+            Button("Clear attribution") {
+                Task { await store.assign(segment: segment, to: nil) }
+            }
+        }
+    }
+}
+
+/// Names a person who isn't on the roster yet, straight from a line they spoke.
+private struct NameNewSpeakerSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    let quote: String
+    let onName: (String) -> Void
+    @State private var name = ""
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text("Who said this?")
+                .font(.title2.weight(.semibold))
+            Text("“\(quote)”")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .lineLimit(3)
+                .padding(.top, 6)
+                .padding(.bottom, 16)
+
+            TextField("Name", text: $name, prompt: Text("Abyan"))
+                .textFieldStyle(.roundedBorder)
+                .controlSize(.large)
+                .focused($focused)
+                .onSubmit(submit)
+
+            Text("Their voice profile is built from this line, and the rest of the "
+                 + "session is re-checked against it.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.top, 10)
+
+            HStack {
+                Spacer()
+                Button("Cancel") { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+                Button("Assign", action: submit)
+                    .keyboardShortcut(.defaultAction)
+                    .buttonStyle(.borderedProminent)
+                    .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty)
+            }
+            .controlSize(.large)
+            .padding(.top, 22)
+        }
+        .padding(24)
+        .frame(width: 460)
+        .onAppear { focused = true }
+    }
+
+    private func submit() {
+        let trimmed = name.trimmingCharacters(in: .whitespaces)
+        guard !trimmed.isEmpty else { return }
+        onName(trimmed)
+        dismiss()
     }
 }
 

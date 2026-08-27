@@ -277,6 +277,25 @@ function renderContent() {
   if (copyT) copyT.onclick = () => {
     navigator.clipboard.writeText(transcriptText(d)).then(() => toast("Transcript copied"));
   };
+
+  // Correcting a line is also how you teach a voice, so it lives on the line itself.
+  c.querySelectorAll("[data-segment]").forEach((el) => {
+    el.oncontextmenu = (e) => {
+      e.preventDefault();
+      const id = Number(el.dataset.segment);
+      const seg = d.segments.find((s) => s.id === id);
+      const items = state.speakers.filter((s) => s.active).map((s) => ({
+        label: s.name,
+        action: () => assignSpeaker(d.session.id, id, s.name),
+      }));
+      items.push({ label: "Someone else…", action: () => nameSpeakerDialog(d.session.id, seg) });
+      if (seg && seg.speaker_label && seg.speaker_label !== "Unknown") {
+        items.push({ label: "Clear attribution", danger: true,
+                     action: () => assignSpeaker(d.session.id, id, null) });
+      }
+      contextMenu(e, items);
+    };
+  });
 }
 
 const SECTIONS = [
@@ -325,14 +344,19 @@ function transcriptHtml(d) {
   const notice = unknown
     ? `<div class="banner"><div class="icon">&#128100;</div><div>
          <div class="head">${unknown} of ${d.segments.length} lines aren't attributed</div>
-         <div class="sub">Enroll everyone who speaks during builds and future sessions
-           name them automatically.</div></div></div>` : "";
+         <div class="sub">Right-click any line to say who spoke it — the voice is learned
+           from that line and the rest of the session is re-checked automatically.</div>
+       </div></div>` : "";
   const lines = d.segments.map((seg) => {
-    const conf = seg.confidence != null
-      ? `<span class="conf ${seg.confidence < 0.7 ? "low" : ""}">${Math.round(seg.confidence * 100)}%</span>` : "";
     const who = seg.speaker_label || (seg.speaker_id ? `Speaker ${seg.speaker_id}` : "Unknown");
-    return `<div class="line"><div class="tc">${clock(seg.start_ms / 1000)}</div>
-       <div><div class="who">${esc(who)}${conf}</div>
+    const badge = seg.manually_set
+      ? `<span class="conf" title="You assigned this line">&#10003;</span>`
+      : (seg.confidence != null
+          ? `<span class="conf ${seg.confidence < 0.7 ? "low" : ""}">${Math.round(seg.confidence * 100)}%</span>`
+          : "");
+    return `<div class="line" data-segment="${seg.id}" title="Right-click to say who spoke this">
+       <div class="tc">${clock(seg.start_ms / 1000)}</div>
+       <div><div class="who">${esc(who)}${badge}</div>
        <div class="said">${esc(seg.text)}</div></div></div>`;
   }).join("");
   return notice + lines +
@@ -595,6 +619,45 @@ function confirmDelete(id) {
       if (state.selectedId === id) state.selectedId = null;
       await refresh();
     };
+  });
+}
+
+async function assignSpeaker(sessionId, segmentId, speaker) {
+  try {
+    const result = await api.send(
+      `/sessions/${sessionId}/segments/${segmentId}`, "PATCH",
+      { speaker, learn: true, spread: true });
+    toast(result.detail);
+  } catch (err) {
+    toast(err.message);
+  }
+  await refresh();
+}
+
+function nameSpeakerDialog(sessionId, seg) {
+  dialog(`<div class="body">
+      <h2>Who said this?</h2>
+      <div class="desc">&ldquo;${esc((seg && seg.text) || "")}&rdquo;</div>
+      <label class="field"><span class="lbl">Name</span>
+        <input type="text" id="who" placeholder="Abyan"></label>
+      <div class="hint">Their voice profile is built from this line, and the rest of the
+        session is re-checked against it.</div>
+    </div>
+    <div class="foot">
+      <button class="btn" id="cancel">Cancel</button>
+      <button class="btn accent" id="go">Assign</button>
+    </div>`, () => {
+    const input = $("who");
+    input.focus();
+    const go = () => {
+      const name = input.value.trim();
+      if (!name) return;
+      closeDialog();
+      assignSpeaker(sessionId, seg.id, name);
+    };
+    $("go").onclick = go;
+    $("cancel").onclick = closeDialog;
+    input.onkeydown = (e) => { if (e.key === "Enter") go(); };
   });
 }
 

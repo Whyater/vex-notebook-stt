@@ -41,6 +41,8 @@ struct TranscriptSegment: Codable, Identifiable, Hashable {
     let text: String
     let confidence: Double?
     let sttConfidence: Double?
+    /// True once a person assigned this line by hand; re-attribution leaves it alone.
+    let manuallySet: Bool
 
     enum CodingKeys: String, CodingKey {
         case id
@@ -52,6 +54,11 @@ struct TranscriptSegment: Codable, Identifiable, Hashable {
         case text
         case confidence
         case sttConfidence = "stt_confidence"
+        case manuallySet = "manually_set"
+    }
+
+    var isUnattributed: Bool {
+        speakerLabel == nil || speakerLabel == "Unknown"
     }
 
     var speakerName: String {

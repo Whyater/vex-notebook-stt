@@ -250,6 +250,7 @@ def session_show(
             )
         if segments:
             table = Table(title="Transcript")
+            table.add_column("id", justify="right")
             table.add_column("t")
             table.add_column("Speaker")
             table.add_column("Text")
@@ -257,7 +258,7 @@ def session_show(
             for seg in segments:
                 speaker = seg.speaker_label or (f"speaker#{seg.speaker_id}" if seg.speaker_id else "Unknown")
                 conf = f"{seg.confidence:.2f}" if seg.confidence is not None else "-"
-                table.add_row(f"{seg.start_ms/1000:.1f}s", speaker, seg.text, conf)
+                table.add_row(str(seg.id), f"{seg.start_ms/1000:.1f}s", speaker, seg.text, conf)
             console.print(table)
         else:
             console.print("[dim]No transcript segments yet.[/dim]")
@@ -309,6 +310,44 @@ def session_export(
             console.print("[red]PDF export needs fpdf2:[/red] pip install -e '.[pdf]'")
             raise typer.Exit(code=1)
         console.print(f"Exported to [bold]{out_path}[/bold]")
+
+
+@session_app.command("assign")
+def session_assign(
+    session_id: int,
+    segment_id: int = typer.Argument(..., help="Line id, from 'session show --ids'."),
+    speaker: Optional[str] = typer.Argument(None, help="Who said it. Omit to clear."),
+    no_learn: bool = typer.Option(False, "--no-learn", help="Don't update the voice profile."),
+    db: Optional[str] = typer.Option(None, help="Path to the shared SQLite database."),
+):
+    """Attribute a transcript line to someone, and learn their voice from it."""
+    from .speaker.correction import assign_speaker
+
+    with _db(db) as database:
+        try:
+            result = assign_speaker(
+                database, segment_id, speaker, Config.load(), learn=not no_learn
+            )
+        except ValueError as exc:
+            console.print(f"[red]{exc}[/red]")
+            raise typer.Exit(code=1)
+        console.print(result.detail)
+
+
+@session_app.command("reattribute")
+def session_reattribute(
+    session_id: int,
+    db: Optional[str] = typer.Option(None, help="Path to the shared SQLite database."),
+):
+    """Re-check a session's unnamed lines against the current voice profiles."""
+    from .speaker.correction import reattribute_session
+
+    with _db(db) as database:
+        named = reattribute_session(database, session_id, Config.load())
+        console.print(
+            f"Named {named} previously unattributed line{'' if named == 1 else 's'}."
+            if named else "Nothing further matched. The audio may already be deleted."
+        )
 
 
 @session_app.command("repair")

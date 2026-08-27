@@ -164,6 +164,50 @@ def delete_session(session_id: int):
         return {"deleted": session_id}
 
 
+class AssignSpeaker(BaseModel):
+    # None clears the attribution back to Unknown.
+    speaker: Optional[str] = None
+    learn: bool = True
+    spread: bool = True
+
+
+@app.patch("/sessions/{session_id}/segments/{segment_id}")
+def assign_segment_speaker(session_id: int, segment_id: int, body: AssignSpeaker):
+    """Attribute one transcript line by hand, and learn that voice from its audio."""
+    from .speaker.correction import assign_speaker
+
+    with _db() as database:
+        segment = database.get_segment(segment_id)
+        if segment is None or segment.session_id != session_id:
+            raise HTTPException(status_code=404, detail="No such line in this session")
+        try:
+            result = assign_speaker(
+                database, segment_id, body.speaker, Config.load(),
+                learn=body.learn, spread=body.spread,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc))
+        return {
+            "segment_id": result.segment_id,
+            "speaker": result.speaker,
+            "learned": result.learned,
+            "also_attributed": result.also_attributed,
+            "detail": result.detail,
+        }
+
+
+@app.post("/sessions/{session_id}/reattribute")
+def reattribute(session_id: int):
+    """Re-check this session's unnamed lines against the current voice profiles."""
+    from .speaker.correction import reattribute_session
+
+    with _db() as database:
+        if not database.get_session(session_id):
+            raise HTTPException(status_code=404, detail="Session not found")
+        named = reattribute_session(database, session_id, Config.load())
+        return {"attributed": named}
+
+
 @app.post("/sessions/repair")
 def repair_sessions():
     """Clear sessions left mid-flight, so a crash can't block recording forever.

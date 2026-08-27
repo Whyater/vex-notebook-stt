@@ -29,6 +29,8 @@ final class AppStore {
     var sessionWarnings: [String] = []
     /// Set when a start was refused because an earlier session is stuck mid-flight.
     var stuckSessionMessage: String?
+    /// What the last hand-correction achieved, shown briefly.
+    var attributionNote: String?
     /// Remembered so "Clear It and Record" can retry the same session name.
     private var lastAttemptedTitle: String?
 
@@ -241,6 +243,23 @@ final class AppStore {
     func dismissEnrollmentError() async {
         enrollment = (try? await APIClient.shared.acknowledgeEnrollment()) ?? .idle
         await refresh()
+    }
+
+    // MARK: - Attribution
+
+    /// Assign a transcript line to someone. Correcting one line teaches the profile,
+    /// so the rest of the session usually follows.
+    func assign(segment: TranscriptSegment, to speaker: String?) async {
+        do {
+            let result = try await APIClient.shared.assignSpeaker(
+                sessionID: segment.sessionId, segmentID: segment.id, speaker: speaker
+            )
+            attributionNote = result.detail
+            await loadDetail()
+            await refresh()
+        } catch {
+            actionError = "Couldn't reassign that line. \(error.localizedDescription)"
+        }
     }
 
     // MARK: - Deletion
