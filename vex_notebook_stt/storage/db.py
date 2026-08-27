@@ -24,7 +24,34 @@ class Database:
         self._conn.row_factory = sqlite3.Row
         self._conn.executescript(_SCHEMA_SQL)
         self._conn.commit()
+        self._migrate()
         self._backfill_variants()
+
+    def _migrate(self) -> None:
+        """Add columns introduced after a database was first created.
+
+        schema.sql only runs CREATE TABLE IF NOT EXISTS, so an existing table keeps its
+        original shape however the file changes.
+        """
+        columns = {
+            row["name"]
+            for row in self._conn.execute("PRAGMA table_info(transcript_segments)").fetchall()
+        }
+        if "manually_set" not in columns:
+            with self.transaction() as conn:
+                conn.execute(
+                    "ALTER TABLE transcript_segments "
+                    "ADD COLUMN manually_set INTEGER NOT NULL DEFAULT 0"
+                )
+
+        retention_columns = {
+            row["name"] for row in self._conn.execute("PRAGMA table_info(audio_retention)").fetchall()
+        }
+        if "owned" not in retention_columns:
+            with self.transaction() as conn:
+                conn.execute(
+                    "ALTER TABLE audio_retention ADD COLUMN owned INTEGER NOT NULL DEFAULT 1"
+                )
 
     def _backfill_variants(self) -> None:
         """Give pre-existing speakers a 'default' variant so older databases keep working."""
@@ -137,7 +164,8 @@ class Database:
         # Remove retained audio too: the row cascades away, so nothing would ever
         # come back to clean the file up and it would sit there forever.
         row = self.get_audio_retention(session_id)
-        if row and row["file_path"]:
+        # Never delete a file the user handed us via `record import`.
+        if row and row["file_path"] and row["owned"]:
             Path(row["file_path"]).unlink(missing_ok=True)
         with self.transaction() as conn:
             conn.execute("DELETE FROM sessions WHERE id = ?", (session_id,))
@@ -255,11 +283,34 @@ class Database:
             )
             return cur.lastrowid
 
+    def get_segment(self, segment_id: int) -> TranscriptSegment | None:
+        row = self._conn.execute(
+            "SELECT * FROM transcript_segments WHERE id = ?", (segment_id,)
+        ).fetchone()
+        return TranscriptSegment(**{**dict(row), "manually_set": bool(row["manually_set"])}) if row else None
+
+    def set_segment_speaker(
+        self,
+        segment_id: int,
+        speaker_id: int | None,
+        speaker_label: str | None,
+        manual: bool = True,
+        confidence: float | None = None,
+    ) -> None:
+        with self.transaction() as conn:
+            conn.execute(
+                "UPDATE transcript_segments SET speaker_id = ?, speaker_label = ?, "
+                "confidence = ?, manually_set = ? WHERE id = ?",
+                (speaker_id, speaker_label, confidence, int(manual), segment_id),
+            )
+
     def get_segments(self, session_id: int) -> list[TranscriptSegment]:
         rows = self._conn.execute(
             "SELECT * FROM transcript_segments WHERE session_id = ? ORDER BY start_ms", (session_id,)
         ).fetchall()
-        return [TranscriptSegment(**dict(r)) for r in rows]
+        return [
+            TranscriptSegment(**{**dict(r), "manually_set": bool(r["manually_set"])}) for r in rows
+        ]
 
     # ---- notebook entries ----
 
@@ -304,20 +355,27 @@ class Database:
 
     # ---- audio retention ----
 
-    def set_audio_retention(self, session_id: int, file_path: str, retained_until: str | None) -> None:
+    def set_audio_retention(
+        self,
+        session_id: int,
+        file_path: str,
+        retained_until: str | None,
+        owned: bool = True,
+    ) -> None:
         with self.transaction() as conn:
             conn.execute(
-                "INSERT INTO audio_retention (session_id, file_path, retained_until) VALUES (?, ?, ?) "
+                "INSERT INTO audio_retention (session_id, file_path, retained_until, owned) "
+                "VALUES (?, ?, ?, ?) "
                 "ON CONFLICT(session_id) DO UPDATE SET file_path = excluded.file_path, "
-                "retained_until = excluded.retained_until",
-                (session_id, file_path, retained_until),
+                "retained_until = excluded.retained_until, owned = excluded.owned",
+                (session_id, file_path, retained_until, int(owned)),
             )
 
     def list_expired_audio(self, now: str | None = None) -> list[sqlite3.Row]:
         now = now or now_iso()
         return self._conn.execute(
             "SELECT * FROM audio_retention WHERE retained_until IS NOT NULL "
-            "AND retained_until <= ? AND deleted_at IS NULL",
+            "AND retained_until <= ? AND deleted_at IS NULL AND owned = 1",
             (now,),
         ).fetchall()
 

@@ -37,6 +37,7 @@ class TranscriptSegment:
     text: str
     confidence: float | None
     stt_confidence: float | None
+    manually_set: bool = False
 
 
 @dataclass

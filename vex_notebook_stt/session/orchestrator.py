@@ -129,8 +129,7 @@ def process_audio_into_session(
     progress("Building notebook draft…")
     _structure_and_save(db, session_id, utterances, cfg, progress)
 
-    if delete_source:
-        _apply_retention(db, session_id, audio_path, cfg, progress)
+    _apply_retention(db, session_id, audio_path, cfg, progress, owned=delete_source)
     db.end_session(session_id, status="complete")
     return count
 
@@ -202,8 +201,18 @@ def _structure_and_save(db: Database, session_id: int, utterances, cfg: Config, 
     db.set_session_structurer(session_id, draft.source)
 
 
-def _apply_retention(db: Database, session_id: int, audio_path: Path, cfg: Config, progress: Progress):
-    """Delete the raw audio immediately unless the user configured a retention window."""
+def _apply_retention(
+    db: Database, session_id: int, audio_path: Path, cfg: Config, progress: Progress,
+    owned: bool = True,
+):
+    """Track the raw audio so corrections can learn from it, and expire it in time.
+
+    An imported file isn't ours: it's referenced so attribution can be improved, but
+    never deleted or expired.
+    """
+    if not owned:
+        db.set_audio_retention(session_id, str(audio_path), None, owned=False)
+        return
     if cfg.retain_audio_hours <= 0:
         if audio_path.exists():
             audio_path.unlink()

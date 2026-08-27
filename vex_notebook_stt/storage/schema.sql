@@ -31,7 +31,10 @@ CREATE TABLE IF NOT EXISTS transcript_segments (
     end_ms          INTEGER NOT NULL,
     text            TEXT NOT NULL,
     confidence      REAL,
-    stt_confidence  REAL
+    stt_confidence  REAL,
+    -- Set when a person assigned this line by hand. Re-running attribution never
+    -- overwrites a human correction.
+    manually_set    INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_segments_session ON transcript_segments(session_id);
 
@@ -55,7 +58,10 @@ CREATE TABLE IF NOT EXISTS audio_retention (
     session_id      INTEGER PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
     file_path       TEXT,
     retained_until  TEXT,
-    deleted_at      TEXT
+    deleted_at      TEXT,
+    -- 0 for a file the user supplied to `record import`. We reference it so
+    -- corrections can learn from it, but it is never ours to delete or expire.
+    owned           INTEGER NOT NULL DEFAULT 1
 );
 
 -- A person doesn't have one voice. Illness, whispering across a noisy shop, or a
