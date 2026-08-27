@@ -24,3 +24,7 @@ VexNotebookApp/AppIcon.iconset/
 # Python build artifacts
 build/
 dist/
+
+# Local working notes. Useful to keep beside the code, but they describe how the
+# project is being worked on rather than how to install or run it.
+HANDOFF.md
