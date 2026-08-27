@@ -151,6 +151,28 @@ voice stayed at 0.99, undisturbed.
 Repeating the same condition sharpens it. Once someone is better, remove the condition
 from the same menu, or with `vex-notebook speaker forget-variant "Johnny" sick`.
 
+### Fixing attribution from the transcript
+
+The fastest way to teach a voice is to correct a line it got wrong.
+
+Right-click any transcript line and pick who actually said it. Three things happen:
+
+1. The line is attributed, and marked as set by hand — re-matching never overwrites it.
+2. That line's audio becomes a labelled sample, added to the person's profile under a
+   `corrected` condition. It's real shop audio, which is usually a better match for the
+   next noisy session than a quiet enrolment recording.
+3. The rest of the session is re-checked against the improved profile, so other lines by
+   the same person get named automatically.
+
+In a noisy three-line test, correcting one line named a second immediately (81% match)
+and correctly left the third — a different speaker — alone.
+
+"Someone else…" creates a person from that line alone, so you don't have to enrol
+someone before you can attribute them.
+
+This needs the session's audio, which is kept for 48 hours. After that a line can still
+be attributed by hand, but nothing can be learned from it.
+
 ---
 
 ## Windows
@@ -222,6 +244,8 @@ alias vex-notebook="$HOME/Library/Application Support/VEXNotebook/engine/bin/vex
 | `vex-notebook speaker reinforce "Johnny" --label sick` | Add a voice condition |
 | `vex-notebook speaker variants "Johnny"` | Show recorded conditions |
 | `vex-notebook speaker forget-variant "Johnny" sick` | Remove a condition |
+| `vex-notebook session assign 7 113 "Abyan"` | Attribute one line, and learn that voice |
+| `vex-notebook session reattribute 7` | Re-check unnamed lines against current profiles |
 | `vex-notebook app` | Open the browser interface (Windows/Linux) |
 | `vex-notebook speaker list` | List enrolled speakers |
 | `vex-notebook speaker deactivate "Alex"` | Retire someone, keeping their transcripts |
@@ -325,7 +349,8 @@ Drafts still deserve a skim before they go in the notebook.
 
 ## Known limitations
 
-- **Unenrolled voices become "Unknown."** Guests and visitors won't be named.
+- **Unenrolled voices become "Unknown."** Guests and visitors won't be named — though you
+  can right-click a line and name them from it.
 - **Overlapping speech** — when two people talk at once, expect one of them to win.
 - **Noisy workshops hurt accuracy.** A cheap USB mic near the conversation beats the built-in
   mic next to a drill bro. `vex-notebook record devices` lists your options.
