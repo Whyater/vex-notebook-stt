@@ -190,10 +190,16 @@ class Database:
 
     def set_speaker_active(self, name: str, active: bool) -> None:
         with self.transaction() as conn:
-            conn.execute("UPDATE speakers SET active = ? WHERE name = ?", (int(active), name))
+            conn.execute(
+                "UPDATE speakers SET active = ? WHERE name = ? COLLATE NOCASE", (int(active), name)
+            )
 
     def get_speaker_by_name(self, name: str) -> Speaker | None:
-        row = self._conn.execute("SELECT * FROM speakers WHERE name = ?", (name,)).fetchone()
+        # Case-insensitive: typing "Riley" when the roster says "RIley" should find the
+        # same person, not silently create a second profile for them.
+        row = self._conn.execute(
+            "SELECT * FROM speakers WHERE name = ? COLLATE NOCASE", (name,)
+        ).fetchone()
         return Speaker(**{**dict(row), "active": bool(row["active"])}) if row else None
 
     def list_speakers(self, active_only: bool = False) -> list[Speaker]:

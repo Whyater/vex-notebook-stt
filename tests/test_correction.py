@@ -112,3 +112,20 @@ def test_our_own_recording_is_removed_with_its_session(db, tmp_path):
 
     db.delete_session(sid)
     assert not ours.exists()
+
+
+def test_speaker_lookup_ignores_case(db):
+    """Typing "Riley" when the roster says "RIley" must find the same person rather
+    than quietly creating a second profile for them."""
+    db.enroll_speaker("RIley", np.zeros(4, dtype=np.float32).tobytes(), 4)
+
+    assert db.get_speaker_by_name("riley") is not None
+    assert db.get_speaker_by_name("Riley").name == "RIley"
+
+
+def test_retiring_a_speaker_ignores_case(db):
+    db.enroll_speaker("RIley", np.zeros(4, dtype=np.float32).tobytes(), 4)
+
+    db.set_speaker_active("riley", False)
+
+    assert db.get_speaker_by_name("RIley").active is False

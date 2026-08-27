@@ -573,13 +573,23 @@ def models_pull():
     except ImportError:
         console.print("[dim]Speaker recognition skipped (install the 'speaker' extra).[/dim]")
 
+    # Check whichever backend is actually in use, not just Ollama.
     from .structuring.ollama_structurer import OllamaStructurer
+    from .structuring.openai_compat_structurer import OpenAICompatStructurer
 
-    if OllamaStructurer(url=cfg.ollama_url, model=cfg.ollama_model).available():
-        console.print(f"[green]✓[/green] Local language model ({cfg.ollama_model}) ready.")
+    for candidate in (
+        OpenAICompatStructurer(url=cfg.openai_compat_url, model=cfg.openai_compat_model or None),
+        OllamaStructurer(url=cfg.ollama_url, model=cfg.ollama_model),
+    ):
+        if candidate.available():
+            console.print(
+                f"[green]✓[/green] Local language model ({candidate.source.split(':', 1)[-1]}) ready."
+            )
+            break
     else:
         console.print(
-            f"[yellow]![/yellow] Ollama model not found. For best drafts run:  ollama pull {cfg.ollama_model}"
+            "[yellow]![/yellow] No local language model is running yet. Open LM Studio once and "
+            "download a chat model — drafts will use the rule-based writer until then."
         )
 
 
