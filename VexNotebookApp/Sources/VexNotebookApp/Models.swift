@@ -1,4 +1,5 @@
 import Foundation
+import UniformTypeIdentifiers
 
 struct SessionSummary: Codable, Identifiable, Hashable {
     let id: Int
@@ -389,4 +390,23 @@ struct EnrollmentStatus: Codable {
         let total = Int(elapsedSeconds)
         return String(format: "%d:%02d", total / 60, total % 60)
     }
+}
+
+/// What the import panel will let someone choose.
+///
+/// Voice memos are the point of this: an iPhone writes .m4a, and so does Samsung's
+/// Voice Recorder. Older Android handsets write .3ga or .amr, which is why `audio` is
+/// listed too — it catches anything conforming that isn't named individually. The
+/// engine decides in the end; this only shapes the file panel.
+enum AudioImport {
+    static let types: [UTType] = [
+        .audio, .mpeg4Audio, .mp3, .wav, .aiff,
+        UTType(filenameExtension: "m4a") ?? .mpeg4Audio,
+        UTType(filenameExtension: "3ga") ?? .audio,
+        UTType(filenameExtension: "amr") ?? .audio,
+        UTType(filenameExtension: "ogg") ?? .audio,
+        UTType(filenameExtension: "opus") ?? .audio,
+        UTType(filenameExtension: "caf") ?? .audio,
+        UTType(filenameExtension: "flac") ?? .audio,
+    ]
 }

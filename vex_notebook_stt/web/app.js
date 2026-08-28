@@ -27,6 +27,26 @@ const api = {
     }
     return r.json();
   },
+  async sendFile(path, file) {
+    const r = await fetch(path, {
+      method: "POST",
+      headers: { "Content-Type": file.type || "application/octet-stream" },
+      body: file,
+    });
+    if (!r.ok) {
+      let detail = `${r.status}`, code = null;
+      try {
+        const body = await r.json();
+        detail = body.detail || detail;
+        code = body.code || null;
+      } catch (_) {}
+      const err = new Error(detail);
+      err.status = r.status;
+      err.code = code;
+      throw err;
+    }
+    return r.json();
+  },
 };
 
 const state = {
@@ -35,7 +55,7 @@ const state = {
   tab: "draft", search: "", busyStarting: false, busyStopping: false,
   recStartedAt: null, llm: null,
   // Highest live-preview line already on screen, so polling only appends what's new.
-  liveSeq: 0,
+  liveSeq: 0, busyImporting: false,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -123,8 +143,47 @@ async function loadDetail() {
 
 function render() {
   renderRecordButton();
+  renderImportButton();
   renderNav();
   renderContent();
+}
+
+/* Importing a recording made elsewhere — nearly always a phone voice memo.
+ *
+ * Not gated on the language model the way Record is: the audio already exists, so
+ * there is no session to waste by starting one at a bad moment. The worst case is a
+ * rule-based draft on a file you can simply import again later. */
+function renderImportButton() {
+  const slot = $("import-slot");
+  const r = state.recording;
+  const busy = state.busyStarting || state.busyStopping || state.busyImporting
+    || r.phase === "recording" || r.phase === "processing";
+  if (state.busyImporting) {
+    slot.innerHTML = `<span class="status-chip"><span class="spin"></span>Uploading…</span>`;
+    return;
+  }
+  slot.innerHTML = `<button class="btn" id="import-btn" ${busy ? "disabled" : ""}
+      title="Write up a recording made somewhere else — a phone voice memo, or any audio file"
+      >&#8593; Import</button>`;
+  const b = $("import-btn");
+  if (b) b.onclick = () => $("import-file").click();
+}
+
+async function importAudio(file) {
+  if (!file) return;
+  state.busyImporting = true; render();
+  try {
+    // Sent as the raw body rather than multipart: it keeps the engine free of an extra
+    // dependency, and a two-hour memo streams to disk instead of being buffered.
+    state.recording = await api.sendFile(
+      `/sessions/import?filename=${encodeURIComponent(file.name)}`, file);
+    toast(`Writing up ${file.name}…`);
+  } catch (err) {
+    toast(err.message || "Couldn't import that recording.");
+  } finally {
+    state.busyImporting = false;
+    await refresh();
+  }
 }
 
 function renderRecordButton() {
@@ -418,8 +477,9 @@ function draftHtml(d) {
     return d.session.status === "no_speech"
       ? `<div class="placeholder" style="padding:60px 0">
            <div class="glyph">&#128263;</div><h2>No speech detected</h2>
-           <p>Nothing audible was captured, so no draft was written. Check the microphone
-              and try again.</p></div>`
+           <p>No speech was found in the audio, so no draft was written rather than one
+              being invented. If this was a recording, check the microphone; if it was
+              an imported file, check it isn't silent.</p></div>`
       : `<div class="placeholder" style="padding:60px 0">
            <div class="glyph">&#128220;</div><h2>No draft yet</h2>
            <p>A draft is written once the session finishes processing.</p></div>`;
@@ -845,6 +905,41 @@ function contextMenu(event, items) {
 
 $("search").oninput = (e) => { state.search = e.target.value; renderNav(); };
 $("enroll-btn").onclick = () => enrollDialog(null);
+
+$("import-file").onchange = (e) => {
+  const file = e.target.files[0];
+  e.target.value = "";   // so picking the same file twice in a row still fires
+  importAudio(file);
+};
+
+// Dropping a memo onto the window is how most people will reach for this. dragenter and
+// dragleave fire for every child element the pointer crosses, so the veil is driven by
+// a depth count rather than the events alone — otherwise it flickers off mid-drag.
+let dragDepth = 0;
+const veil = $("drop-veil");
+const canImport = () => !state.busyImporting
+  && state.recording.phase !== "recording" && state.recording.phase !== "processing";
+window.addEventListener("dragenter", (e) => {
+  if (!Array.from(e.dataTransfer?.types || []).includes("Files")) return;
+  e.preventDefault();
+  dragDepth++;
+  if (canImport()) veil.classList.add("on");
+});
+window.addEventListener("dragover", (e) => {
+  if (Array.from(e.dataTransfer?.types || []).includes("Files")) e.preventDefault();
+});
+window.addEventListener("dragleave", () => {
+  dragDepth = Math.max(0, dragDepth - 1);
+  if (!dragDepth) veil.classList.remove("on");
+});
+window.addEventListener("drop", (e) => {
+  if (!Array.from(e.dataTransfer?.types || []).includes("Files")) return;
+  e.preventDefault();
+  dragDepth = 0;
+  veil.classList.remove("on");
+  if (!canImport()) { toast("Finish the current session first."); return; }
+  importAudio(e.dataTransfer.files[0]);
+});
 document.addEventListener("keydown", (e) => {
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "n") {
     e.preventDefault();

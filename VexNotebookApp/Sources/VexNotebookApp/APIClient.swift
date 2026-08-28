@@ -127,6 +127,39 @@ actor APIClient {
         try await get("llm/status")
     }
 
+    /// Hand an existing recording to the engine to be written up.
+    ///
+    /// Uploaded from a file URL rather than read into memory: a two-hour voice memo is
+    /// hundreds of megabytes, and there is no reason for the app to hold that. The body
+    /// is the raw file, which is also what keeps the engine free of a multipart
+    /// dependency it would otherwise need installed to work offline.
+    func importRecording(from url: URL, title: String?) async throws -> RecordingStatus {
+        var components = URLComponents(
+            url: base.appendingPathComponent("sessions/import"), resolvingAgainstBaseURL: false
+        )!
+        var query = [URLQueryItem(name: "filename", value: url.lastPathComponent)]
+        if let title, !title.isEmpty { query.append(URLQueryItem(name: "title", value: title)) }
+        components.queryItems = query
+
+        var req = URLRequest(url: components.url!)
+        req.httpMethod = "POST"
+        req.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
+        // No timeout: transcoding is the engine's problem, but the upload itself can
+        // take a while for a long recording over a slow disk.
+        req.timeoutInterval = 3600
+
+        let (data, response) = try await session.upload(for: req, fromFile: url)
+        guard let http = response as? HTTPURLResponse else { throw APIError.engineUnreachable }
+        guard (200..<300).contains(http.statusCode) else {
+            if let body = try? JSONDecoder().decode(ErrorBody.self, from: data),
+               let detail = body.detail {
+                throw APIError.refused(status: http.statusCode, code: body.code, message: detail)
+            }
+            throw APIError.badResponse(http.statusCode)
+        }
+        return try JSONDecoder().decode(RecordingStatus.self, from: data)
+    }
+
     func sessionDetail(id: Int) async throws -> SessionDetail {
         try await get("sessions/\(id)")
     }

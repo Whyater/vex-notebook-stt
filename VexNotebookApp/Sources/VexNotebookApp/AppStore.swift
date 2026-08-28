@@ -28,6 +28,7 @@ final class AppStore {
     var actionError: String?
     var isStopping = false
     var isStarting = false
+    var isImporting = false
     /// Surfaced once, after a recording finishes — dropped samples and the like.
     var sessionWarnings: [String] = []
     /// Set when a start was refused because an earlier session is stuck mid-flight.
@@ -62,7 +63,8 @@ final class AppStore {
 
     /// Poll fast while something is actively happening, slowly otherwise.
     var wantsFastPolling: Bool {
-        recording.isBusy || enrollment.active || enrollment.processing || isStarting || isStopping
+        recording.isBusy || enrollment.active || enrollment.processing || isStarting
+            || isStopping || isImporting
     }
 
     // MARK: - Startup
@@ -235,6 +237,31 @@ final class AppStore {
         }
         await refresh()
         await startRecording(title: lastAttemptedTitle)
+    }
+
+    /// Write up a recording made elsewhere — usually a voice memo off someone's phone.
+    ///
+    /// The engine routes this through the same processing phase a live recording uses,
+    /// so from here on the progress line, the errors and the jump to the finished
+    /// session are the ones that already exist.
+    func importRecording(from url: URL, title: String? = nil) async {
+        // A file chosen through the open panel is security-scoped; without this the
+        // read fails for a sandboxed app with a permission error and no explanation.
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+
+        isImporting = true
+        defer { isImporting = false }
+        do {
+            recording = try await APIClient.shared.importRecording(from: url, title: title)
+            await refresh()
+        } catch {
+            if case APIError.refused(_, _, let message) = error {
+                actionError = message
+            } else {
+                actionError = "Couldn't import that recording. \(error.localizedDescription)"
+            }
+        }
     }
 
     func stopRecording() async {

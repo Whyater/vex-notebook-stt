@@ -124,6 +124,37 @@ session opens with the draft ready to **Copy** or **Export**.
 If a session captures far less speech than its length implies, the app says so and points
 at the likely cause, rather than quietly handing you a thin draft.
 
+### Importing a recording
+
+A session doesn't have to be recorded in the app. **File ▸ Import a Recording…**
+(⇧⌘I), the **Import** button in the browser interface, or just drag the file onto the
+window — it's transcribed, attributed and written up exactly like one recorded here,
+and ends up in the same list.
+
+This is mainly for phone voice memos, which is what most people already have:
+
+| Where it came from | What you'll get |
+| --- | --- |
+| iPhone **Voice Memos** | `.m4a` |
+| Samsung **Voice Recorder** | `.m4a`, or `.3ga` on older handsets |
+| Other Android recorders | `.m4a`, `.ogg`, `.opus`, `.amr` |
+| Desktop / anything else | `.wav`, `.mp3`, `.flac`, `.aac`, `.aiff`, `.caf` |
+
+Send the file over however you like — AirDrop, a cable, email to yourself. Whatever the
+sample rate or channel count, it's converted to the 16 kHz mono the models expect, so an
+imported session behaves like any other afterwards: you can correct a misattributed line
+and the voice profile learns from it just the same.
+
+Two things it won't do. It won't accept a file with no audio track (export the audio from
+a video first), and if the audio turns out to contain no speech you get **no draft at
+all** rather than an invented one — the same rule that applies to a silent recording.
+
+You can also do it from a terminal:
+
+```bash
+vex-notebook record import ~/Downloads/"New Recording 12.m4a" --title "Drivetrain rebuild"
+```
+
 ### Watching it listen
 
 While you're recording, the window shows the conversation as it happens rather than a

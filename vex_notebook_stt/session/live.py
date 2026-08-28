@@ -190,6 +190,72 @@ class RecordingController:
             )
             return self.status()
 
+    def import_audio(self, source: Path, title: str | None, cfg: Config) -> dict:
+        """Turn an existing recording into a session, as if it had been recorded here.
+
+        Deliberately routed through the same PROCESSING phase a live recording uses, so
+        the progress line, the error handling and the jump-to-the-finished-session all
+        behave identically — a phone memo should not be a second-class session.
+
+        The audio is normalised to 16 kHz mono and stored where a recording's audio
+        would be. That is what lets correction-from-transcript learn from it later: that
+        path reads the session's audio back and would otherwise be handed an .m4a that
+        libsndfile cannot seek into.
+        """
+        from .orchestrator import session_audio_path
+
+        with self._lock:
+            if self._state.phase in (RECORDING, PROCESSING):
+                raise CannotStart(
+                    "Finish the current session before importing another recording.",
+                    IN_PROGRESS,
+                )
+            with Database(cfg.db_path) as db:
+                session_id = db.create_session(title=title or None, stt_model=cfg.stt_model)
+            self._state = _State(
+                phase=PROCESSING,
+                session_id=session_id,
+                title=title,
+                detail="Reading the audio…",
+            )
+
+        threading.Thread(
+            target=self._import,
+            args=(session_id, source, session_audio_path(session_id), cfg),
+            daemon=True,
+        ).start()
+        return self.status()
+
+    def _import(self, session_id: int, source: Path, destination: Path, cfg: Config) -> None:
+        import shutil
+
+        from ..audio.decode import discard, ensure_wav16k
+
+        try:
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            work_path, is_temp = ensure_wav16k(source)
+            if is_temp:
+                shutil.move(str(work_path), str(destination))
+            else:
+                shutil.copyfile(str(work_path), str(destination))
+        except Exception as exc:
+            with self._lock:
+                self._state.phase = ERROR
+                self._state.error = f"Couldn't read that audio file: {exc}"
+                self._state.detail = ""
+            try:
+                with Database(cfg.db_path) as db:
+                    db.end_session(session_id, status="error")
+            except Exception:
+                pass
+            return
+        finally:
+            # This was a copy made for the import; whatever the user picked is untouched
+            # on their own disk.
+            discard(source)
+
+        self._process(session_id, destination, cfg)
+
     def stop(self, cfg: Config) -> dict:
         from .orchestrator import session_audio_path
 

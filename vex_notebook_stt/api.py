@@ -1,12 +1,13 @@
 from __future__ import annotations
 
+import os
+import time
 from contextlib import asynccontextmanager
 from dataclasses import asdict
+from pathlib import Path
 from typing import Optional
 
-from pathlib import Path
-
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel
 from fastapi.middleware.cors import CORSMiddleware
@@ -380,6 +381,69 @@ def recording_stop():
         return live.controller.stop(Config.load())
     except Exception as exc:
         raise HTTPException(status_code=409, detail=str(exc))
+
+
+# A very long meeting is a few hundred megabytes; this is a guard against a runaway
+# client filling the disk, not a real limit anyone should meet.
+MAX_IMPORT_BYTES = 2 * 1024 * 1024 * 1024
+
+
+@app.post("/sessions/import")
+async def import_recording(request: Request, filename: str = "", title: Optional[str] = None):
+    """Process an audio file into a session, exactly as if it had been recorded here.
+
+    The body is the raw file, streamed straight to disk — a phone memo of a two-hour
+    build session is large, and buffering it in memory to no purpose would be the one
+    part of this that fails on a school laptop. Sent raw rather than as multipart so the
+    engine needs no extra dependency: an install that works offline at a competition is
+    worth more than the convenience of a form encoding.
+    """
+    from .audio.decode import UnreadableAudio, discard, probe_duration
+    from .session.orchestrator import session_audio_path
+
+    incoming = session_audio_path(0).with_name(f"import-{os.getpid()}-{int(time.time())}")
+    incoming.parent.mkdir(parents=True, exist_ok=True)
+
+    written = 0
+    try:
+        with open(incoming, "wb") as out:
+            async for chunk in request.stream():
+                written += len(chunk)
+                if written > MAX_IMPORT_BYTES:
+                    raise ValueError("That file is too large to import.")
+                out.write(chunk)
+    except Exception as exc:
+        discard(incoming)
+        return JSONResponse(status_code=413, content={"detail": str(exc)})
+
+    if not written:
+        discard(incoming)
+        return JSONResponse(status_code=400, content={"detail": "No file was received."})
+
+    # Fail before a session exists, so picking the wrong file leaves a message rather
+    # than an errored row in the notebook.
+    try:
+        duration = probe_duration(incoming)
+    except UnreadableAudio as exc:
+        discard(incoming)
+        return JSONResponse(status_code=400, content={"detail": str(exc)})
+
+    if duration and duration < 1:
+        discard(incoming)
+        return JSONResponse(
+            status_code=400,
+            content={"detail": "That recording is under a second — there's nothing to transcribe."},
+        )
+
+    stem = Path(filename).stem if filename else ""
+    try:
+        return live.controller.import_audio(incoming, title or stem or None, Config.load())
+    except live.CannotStart as exc:
+        discard(incoming)
+        return _cannot_start(str(exc), exc.code)
+    except Exception as exc:
+        discard(incoming)
+        return _cannot_start(str(exc), live.ENGINE_ERROR)
 
 
 @app.post("/recording/acknowledge")

@@ -12,6 +12,9 @@ SAMPLE_RATE = 16000  # Whisper's native rate — avoids a resampling pass
 CHANNELS = 1
 STREAM_CLOSE_TIMEOUT = 5.0  # seconds to wait on the OS audio layer before giving up
 WRITER_JOIN_TIMEOUT = 5.0
+# Named so a leak is identifiable rather than inferred from a global thread count,
+# which any unrelated background work would perturb.
+WRITER_THREAD = "wav-writer"
 
 
 class Recorder:
@@ -74,7 +77,7 @@ class Recorder:
 
     def start(self) -> None:
         self.out_path.parent.mkdir(parents=True, exist_ok=True)
-        self._writer = threading.Thread(target=self._write_loop, daemon=True)
+        self._writer = threading.Thread(target=self._write_loop, daemon=True, name=WRITER_THREAD)
         self._writer.start()
         try:
             self._stream = sd.InputStream(

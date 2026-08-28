@@ -180,6 +180,21 @@ h1 { font-size: 28px; font-weight: 600; margin: 0 0 6px; }
 .placeholder h2 { font-size: 20px; font-weight: 600; color: var(--text-secondary); margin: 0; }
 .placeholder p { margin: 0; max-width: 360px; font-size: 13px; }
 
+/* ---- drag a recording anywhere onto the window ---- */
+#drop-veil {
+  position: fixed; inset: 0; z-index: 60; display: none;
+  background: rgba(0,0,0,0.45); backdrop-filter: blur(2px);
+  align-items: center; justify-content: center;
+}
+#drop-veil.on { display: flex; }
+#drop-veil .card {
+  border: 2px dashed var(--accent); border-radius: var(--radius);
+  background: var(--layer); padding: 34px 46px; text-align: center;
+  font-size: 15px; color: var(--text); box-shadow: 0 32px 64px rgba(0,0,0,0.3);
+}
+#drop-veil .card .big { font-size: 34px; display: block; margin-bottom: 10px; }
+#drop-veil .card .sub { font-size: 12px; color: var(--text-secondary); margin-top: 6px; }
+
 /* ---- live transcript (while recording) ---- */
 .live {
   flex: 1; display: flex; flex-direction: column; min-height: 0;
@@ -272,8 +287,19 @@ input[type=text]:focus, select:focus { border-bottom-color: var(--accent); }
 <div class="titlebar">
   <span class="app-name">VEX Notebook</span>
   <span class="spacer"></span>
+  <span id="import-slot"></span>
   <span id="record-slot"></span>
 </div>
+<!-- Voice memos arrive as .m4a from both iPhone and Samsung; the rest are what other
+     recorders produce. accept is a hint, not a gate — the engine decides. -->
+<input id="import-file" type="file" hidden
+       accept="audio/*,.m4a,.3ga,.amr,.ogg,.opus,.mp3,.wav,.flac,.aac,.aiff,.caf">
+
+<div id="drop-veil"><div class="card">
+  <span class="big">&#127908;</span>
+  Drop the recording to write it up
+  <div class="sub">Voice memos from a phone, or any audio file</div>
+</div></div>
 
 <div class="shell">
   <nav class="nav">

@@ -7,6 +7,55 @@ from pathlib import Path
 TARGET_RATE = 16000
 
 
+class UnreadableAudio(Exception):
+    """The file isn't audio we can decode, with a reason worth showing someone."""
+
+
+def probe_duration(path: str | Path) -> float:
+    """Seconds of audio in `path`, raising UnreadableAudio if it isn't decodable.
+
+    Reads headers only, so it costs nothing on a long recording. Its job is to fail
+    *before* an import creates a session: a file picked by mistake should be a message,
+    not an errored row in someone's notebook.
+    """
+    path = Path(path)
+    if not path.exists() or path.stat().st_size == 0:
+        raise UnreadableAudio("That file is empty.")
+
+    try:
+        import soundfile as sf
+
+        with sf.SoundFile(str(path)) as f:
+            if f.frames and f.samplerate:
+                return f.frames / f.samplerate
+    except Exception:
+        pass  # libsndfile can't read m4a — that's what the PyAV path below is for
+
+    try:
+        import av
+
+        with av.open(str(path)) as container:
+            if not container.streams.audio:
+                raise UnreadableAudio(
+                    f"{path.name} has no audio track. If that's a video, export the "
+                    "audio first."
+                )
+            stream = container.streams.audio[0]
+            if container.duration:
+                return container.duration / av.time_base
+            if stream.duration and stream.time_base:
+                return float(stream.duration * stream.time_base)
+            return 0.0  # decodable but unmeasured; transcription will still work
+    except UnreadableAudio:
+        raise
+    except Exception as exc:
+        raise UnreadableAudio(
+            f"Couldn't read {path.name} as audio ({exc}). Voice memos from an iPhone "
+            "(.m4a) or an Android phone (.m4a, .3ga, .amr, .ogg) all work, as do .wav, "
+            ".mp3 and .flac."
+        ) from exc
+
+
 def discard(path: Path) -> None:
     """Delete a temporary file returned by `ensure_wav16k`, never raising.
 

@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// Shuts the engine down when the app quits, so nothing is left running behind it.
 final class AppDelegate: NSObject, NSApplicationDelegate {
@@ -36,6 +37,16 @@ struct VexNotebookApp: App {
                 .disabled(store.recording.isBusy || store.enrollment.active
                           || store.enrollment.processing || !store.engineOnline
                           || store.recordingBlockedByLLM)
+
+                Button("Import a Recording…") {
+                    NotificationCenter.default.post(name: .importRecordingRequested, object: nil)
+                }
+                .keyboardShortcut("i", modifiers: [.command, .shift])
+                // Not gated on the language model the way recording is: the audio
+                // already exists, so there is no session to waste by starting at a
+                // bad moment.
+                .disabled(store.recording.isBusy || store.enrollment.active
+                          || store.enrollment.processing || !store.engineOnline)
 
                 Button("Enroll a Voice…") {
                     NotificationCenter.default.post(name: .enrollVoiceRequested, object: nil)
@@ -75,6 +86,7 @@ struct VexNotebookApp: App {
 extension Notification.Name {
     static let startRecordingRequested = Notification.Name("startRecordingRequested")
     static let enrollVoiceRequested = Notification.Name("enrollVoiceRequested")
+    static let importRecordingRequested = Notification.Name("importRecordingRequested")
     static let reinforceVoiceRequested = Notification.Name("reinforceVoiceRequested")
 }
 
@@ -83,6 +95,7 @@ struct ContentView: View {
     @State private var showingNewRecording = false
     @State private var showingEnrollment = false
     @State private var reinforcingSpeaker: String?
+    @State private var isImporting = false
 
     var body: some View {
         @Bindable var store = store
@@ -111,6 +124,13 @@ struct ContentView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: .startRecordingRequested)) { _ in
             showingNewRecording = true
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .importRecordingRequested)) { _ in
+            isImporting = true
+        }
+        .fileImporter(isPresented: $isImporting, allowedContentTypes: AudioImport.types) { result in
+            guard case .success(let url) = result else { return }
+            Task { await store.importRecording(from: url) }
         }
         .onReceive(NotificationCenter.default.publisher(for: .enrollVoiceRequested)) { _ in
             reinforcingSpeaker = nil

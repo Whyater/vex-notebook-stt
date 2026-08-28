@@ -141,12 +141,19 @@ def test_a_failed_start_does_not_leak_the_writer_thread(tmp_path, monkeypatch):
 
     monkeypatch.setattr(sd, "InputStream", no_device)
 
-    before = threading.active_count()
+    from vex_notebook_stt.audio.capture import WRITER_THREAD
+
+    def writers():
+        return [t for t in threading.enumerate() if t.name == WRITER_THREAD and t.is_alive()]
+
+    before = writers()
     for _ in range(5):
         with pytest.raises(OSError):
             Recorder(tmp_path / "rec.wav").start()
 
-    assert threading.active_count() == before, "writer threads leaked on failed starts"
+    # Counting only writer threads: a global count picks up whatever else the suite
+    # happens to have in flight, which made this fail depending on test order.
+    assert writers() == before, "writer threads leaked on failed starts"
     assert not (tmp_path / "rec.wav").exists(), "a half-open WAV was left behind"
 
 
