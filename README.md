@@ -431,6 +431,24 @@ sync don't mix well under concurrent writes. The tool refuses to start a second
 recording while one is already active, but it can't see what a teammate's laptop is
 doing.
 
+### The engine's lifetime
+
+The app starts the Python engine when it opens and stops it when it closes; you never
+run anything in a terminal for normal use. Both halves matter, because macOS does not
+kill a child process when its parent exits — without them an engine would outlive every
+run and sit on the port and the microphone.
+
+- **Quitting the app** signals the engine to shut down. It releases the microphone,
+  finalizes anything in flight, and closes LM Studio, which takes a few seconds. It is
+  left to finish rather than being killed part-way.
+- **Force-quitting or crashing** is covered by the engine itself: it knows which process
+  it belongs to and exits within a couple of seconds of that process disappearing.
+- **If the engine dies** while the app is open — crashed, out of memory — the app
+  notices and restarts it on its own. **Restart Engine** in the window is still there if
+  you want to force it.
+- **An engine you started yourself** (`vex-notebook serve`) is never touched. The app
+  uses it and leaves it running.
+
 ### Why the engine lives outside the project folder
 
 macOS protects `~/Desktop`, `~/Documents` and `~/Downloads` with TCC. An app launched
@@ -487,6 +505,16 @@ starts it from then on.
 **A session is stuck, or recording won't start**
 Something was interrupted mid-recording. The app offers **Clear It and Record**, or run
 `vex-notebook session repair`.
+
+**"Engine unavailable" and it doesn't come back**
+The app retries on its own every few seconds. If it stays down, the reason is in
+`~/Library/Logs/VEXNotebook/engine.log`; the usual cause is that the engine was never
+installed, so run `./scripts/install_engine.sh`.
+
+**LM Studio stays open after quitting the app**
+The app only closes LM Studio when it was the one that started the server. If LM Studio
+is set to start its server on launch, the server is already up before the app arrives,
+so the app treats it as yours and leaves it alone.
 
 **Recording captured nothing**
 Check the input device with `vex-notebook record devices`, and that no other app (Zoom,
