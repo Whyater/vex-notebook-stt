@@ -65,9 +65,16 @@ final class EngineLauncher {
     /// True once the engine answers on its port, launching it first if needed.
     /// Safe to call repeatedly; it reuses an engine that is already healthy.
     func ensureRunning() async -> Bool {
-        if await APIClient.shared.health() != nil {
-            launchFailure = nil
-            return true
+        if let health = await APIClient.shared.health() {
+            if !health.isAbandoned {
+                launchFailure = nil
+                return true
+            }
+            // An engine left behind by a previous run of this app, whose watchdog has
+            // not noticed yet. Adopting it looks fine for a second or two and then the
+            // engine exits, leaving the app with no engine and no way back but a manual
+            // restart. Wait for it to go, then start our own.
+            await waitForPortToClear()
         }
 
         // Already spawned and still alive — it just hasn't finished booting.
@@ -148,6 +155,17 @@ final class EngineLauncher {
         return false
     }
 
+    /// Wait for an abandoned engine to finish exiting, so its successor can bind the port.
+    /// Its watchdog polls every couple of seconds and its teardown is bounded, so this
+    /// resolves quickly; the timeout only stops a hung engine blocking startup forever.
+    private func waitForPortToClear(timeout: TimeInterval = 15) async {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            guard let health = await APIClient.shared.health(), health.isAbandoned else { return }
+            try? await Task.sleep(for: .milliseconds(300))
+        }
+    }
+
     private func waitForHealth(timeout: TimeInterval = 60) async -> Bool {
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {
@@ -171,15 +189,26 @@ final class EngineLauncher {
     }
 
     /// Only stops an engine this app started — never one the user is running themselves.
+    ///
+    /// The engine has real work to do on the way out: release the microphone, finalize
+    /// an in-flight session, unload the language model, stop LM Studio's server and quit
+    /// it. Measured end to end that takes about 2.5 s, and it scales with the size of the
+    /// model being unloaded — so the old 3 s deadline had almost no margin, and exceeding
+    /// it meant a SIGKILL through the middle of the teardown, leaving LM Studio running
+    /// with several gigabytes resident: exactly the state closing the app should prevent.
+    ///
+    /// So the deadline is wider, and there is no SIGKILL at the end of it. Killing is not
+    /// needed for correctness: the engine's own parent-pid watchdog notices this process
+    /// has gone within a couple of seconds and exits, and every step of its teardown is
+    /// bounded by a timeout. Detaching leaves it to finish properly instead of stopping
+    /// it half-done, and the app quits without waiting on the slow part.
     func stopIfOwned() {
         guard let process, process.isRunning else { return }
         process.terminate()
-        // Give it a moment to release the port and the microphone cleanly.
-        let deadline = Date().addingTimeInterval(3)
+        let deadline = Date().addingTimeInterval(6)
         while process.isRunning && Date() < deadline {
             usleep(100_000)
         }
-        if process.isRunning { kill(process.processIdentifier, SIGKILL) }
         self.process = nil
     }
 }

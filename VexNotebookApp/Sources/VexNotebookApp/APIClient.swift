@@ -92,13 +92,25 @@ actor APIClient {
         let status: String
         let dbPath: String?
         let detail: String?
+        /// The process this engine is tied to, or nil if it was started by hand.
+        let parentPID: Int32?
 
         enum CodingKeys: String, CodingKey {
             case status, detail
             case dbPath = "db_path"
+            case parentPID = "parent_pid"
         }
 
         var isHealthy: Bool { status == "ok" }
+
+        /// An engine supervised by a process that no longer exists is seconds away from
+        /// exiting on its own. Adopting it means losing the engine moments later.
+        var isAbandoned: Bool {
+            guard let parentPID, parentPID != ProcessInfo.processInfo.processIdentifier else {
+                return false
+            }
+            return kill(parentPID, 0) != 0 && errno == ESRCH
+        }
     }
 
     /// Returns nil when the engine itself is unreachable, otherwise its self-report

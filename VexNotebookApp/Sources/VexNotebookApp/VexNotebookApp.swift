@@ -64,6 +64,9 @@ struct VexNotebookApp: App {
                 if !store.recording.isBusy { await store.refresh() }
             } else {
                 await store.refresh()
+                // An engine that died after launch used to strand the window on
+                // "engine unavailable" until someone pressed Restart Engine.
+                await store.recoverEngineIfNeeded()
             }
         }
     }

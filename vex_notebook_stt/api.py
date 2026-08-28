@@ -16,6 +16,10 @@ from .config import Config
 from .session import live
 from .storage.db import Database
 
+# The process this engine's lifetime is tied to, or None when it was started by hand.
+# Reported by /health; see that endpoint for why it matters.
+_PARENT_PID: int | None = None
+
 @asynccontextmanager
 async def _lifespan(_app: FastAPI):
     # Bring the local language model up alongside the engine, on a worker thread so a
@@ -104,17 +108,26 @@ def web_index():
 @app.get("/health")
 def health():
     """Report database reachability too — a running server with an unusable
-    database would otherwise look healthy while every other endpoint fails."""
+    database would otherwise look healthy while every other endpoint fails.
+
+    `parent_pid` is who this engine is tied to, and it exists to close a race on
+    startup. An engine whose parent has died is seconds from exiting on its own, so a
+    newly launched app that adopted it would lose its engine moments later and sit on
+    "engine unavailable" with no way back but a manual restart. Reporting the pid lets
+    the caller tell "this one is about to go" from "someone is running their own".
+    """
     cfg = Config.load()
+    body = {"parent_pid": _PARENT_PID}
     try:
         with Database(cfg.db_path) as database:
             database.list_sessions(limit=1)
-        return {"status": "ok", "db_path": cfg.db_path}
+        return {"status": "ok", "db_path": cfg.db_path, **body}
     except Exception as exc:
         return {
             "status": "error",
             "db_path": cfg.db_path,
             "detail": f"Can't open the database at {cfg.db_path}: {exc}",
+            **body,
         }
 
 
@@ -538,6 +551,8 @@ def run(host: str = "127.0.0.1", port: int = 8756, parent_pid: int | None = None
 
     import uvicorn
 
+    global _PARENT_PID
+    _PARENT_PID = parent_pid
     if parent_pid:
         threading.Thread(target=_watch_parent, args=(parent_pid,), daemon=True).start()
     uvicorn.run(app, host=host, port=port, log_level="warning")

@@ -83,6 +83,28 @@ final class AppStore {
 
     // MARK: - Data
 
+    /// Set while a lost engine is being brought back, so recovery isn't attempted twice
+    /// over from two polls landing together.
+    private var isRecoveringEngine = false
+
+    /// Bring the engine back if it has gone away.
+    ///
+    /// `ensureRunning` used to be called only at launch, so an engine that died later —
+    /// crashed, ran out of memory, or was killed — left the window showing "engine
+    /// unavailable" until someone found the Restart Engine button. Nothing about that
+    /// needed a human: relaunching is exactly what the app already knows how to do.
+    func recoverEngineIfNeeded() async {
+        guard !engineOnline, !isRecoveringEngine, !recording.isBusy else { return }
+        isRecoveringEngine = true
+        defer { isRecoveringEngine = false }
+        if await EngineLauncher.shared.ensureRunning() {
+            engineProblem = nil
+            await refresh()
+        } else {
+            engineProblem = EngineLauncher.shared.launchFailure
+        }
+    }
+
     func refresh() async {
         let health = await APIClient.shared.health()
         engineOnline = health != nil

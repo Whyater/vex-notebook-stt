@@ -148,3 +148,26 @@ def test_a_failed_start_does_not_leak_the_writer_thread(tmp_path, monkeypatch):
 
     assert threading.active_count() == before, "writer threads leaked on failed starts"
     assert not (tmp_path / "rec.wav").exists(), "a half-open WAV was left behind"
+
+
+def test_health_reports_who_supervises_the_engine(client):
+    """An engine whose parent has died is seconds from exiting on its own. A newly
+    launched app that adopted it would lose its engine moments later and sit on "engine
+    unavailable" with no way back but a manual restart, so /health has to say enough for
+    the caller to tell "about to go" from "someone is running their own"."""
+    c, _cfg = client
+
+    body = c.get("/health").json()
+
+    assert "parent_pid" in body
+    # None here because nothing passed --parent-pid: a hand-started engine, which is
+    # exactly the case that must NOT be treated as abandoned.
+    assert body["parent_pid"] is None
+
+
+def test_health_reports_the_parent_pid_when_supervised(client, monkeypatch):
+    from vex_notebook_stt import api
+
+    monkeypatch.setattr(api, "_PARENT_PID", 4242)
+
+    assert client[0].get("/health").json()["parent_pid"] == 4242
