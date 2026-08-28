@@ -48,11 +48,16 @@ def test_loads_a_model_when_the_server_is_up_but_holding_nothing(monkeypatch):
     monkeypatch.setattr(llm_runtime, "_server_answers", lambda cfg, timeout=2.0: True)
     monkeypatch.setattr(llm_runtime, "_find_lms", lambda: __import__("pathlib").Path("/tmp/lms"))
 
-    states = iter([
-        (True, [{"id": "gemma", "type": "llm", "state": "not-loaded"}]),   # before
-        (True, [{"id": "gemma", "type": "llm", "state": "loaded"}]),       # after
-    ])
-    monkeypatch.setattr(llm_runtime, "_native_models", lambda cfg, timeout=2.0: next(states))
+    # Driven by whether a load has happened rather than by call order: the number of
+    # times the model list is consulted is an implementation detail, and pinning it
+    # makes this fail the moment anything else looks.
+    resident = {"yes": False}
+
+    def fake_native(cfg, timeout=2.0):
+        state = "loaded" if resident["yes"] else "not-loaded"
+        return True, [{"id": "gemma", "type": "llm", "state": state}]
+
+    monkeypatch.setattr(llm_runtime, "_native_models", fake_native)
 
     class Models:
         status_code = 200
@@ -66,9 +71,14 @@ def test_loads_a_model_when_the_server_is_up_but_holding_nothing(monkeypatch):
     monkeypatch.setattr(requests, "get", lambda *a, **k: Models())
 
     calls = []
-    monkeypatch.setattr(
-        llm_runtime, "_run", lambda cmd, timeout: (calls.append(cmd[1:]), (True, ""))[1]
-    )
+
+    def fake_run(cmd, timeout):
+        calls.append(cmd[1:])
+        if cmd[1] == "load":
+            resident["yes"] = True
+        return True, ""
+
+    monkeypatch.setattr(llm_runtime, "_run", fake_run)
 
     llm_runtime.ensure_running(Config())
 

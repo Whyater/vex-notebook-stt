@@ -7,6 +7,8 @@ was being read as "a model is ready". A session could be recorded, transcribed, 
 at the end reveal a rule-based write-up, by which time the meeting is over and cannot be
 run again. Load state has to come from LM Studio's own API, which reports it per model.
 """
+import time
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -252,3 +254,115 @@ def test_shutdown_touches_nothing_if_we_never_started_the_server(monkeypatch, tm
     llm_runtime.shutdown(Config())
 
     assert calls == []
+
+
+# ---------------------------------------------------------------- duplicate instances
+
+
+def test_a_model_that_is_already_loaded_is_not_loaded_again(cfg, routes, monkeypatch):
+    """`lms load` starts a NEW instance rather than reusing one. The engine used to call
+    it on every startup with no check, so a copy of the model accumulated per launch —
+    found in the wild at eight copies of a 3 GB model on an 8 GB machine."""
+    routes[NATIVE] = FakeResponse(native([LOADED]))
+    calls = []
+    monkeypatch.setattr(llm_runtime, "_find_lms", lambda: __import__("pathlib").Path("/tmp/lms"))
+    monkeypatch.setattr(
+        llm_runtime, "_run", lambda cmd, timeout: (calls.append(cmd[1:]), (True, ""))[1]
+    )
+
+    llm_runtime._preload_model(cfg, __import__("pathlib").Path("/tmp/lms"))
+
+    assert not any(c[0] == "load" for c in calls), "loaded a second copy of a resident model"
+
+
+def test_concurrent_starts_cannot_both_load(cfg, monkeypatch):
+    """Two things call ensure_running at once — engine startup, and a refused Record
+    press asking it to try again. Without serialising, both look, both find nothing,
+    and both load."""
+    import threading
+
+    loads = []
+    monkeypatch.setattr(llm_runtime, "_find_lms", lambda: __import__("pathlib").Path("/tmp/lms"))
+    monkeypatch.setattr(llm_runtime, "_server_answers", lambda cfg, timeout=2.0: True)
+
+    state = {"loaded": False}
+
+    def fake_native(cfg, timeout=2.0):
+        if state["loaded"]:
+            return True, [{"id": "gemma", "type": "llm", "state": "loaded"}]
+        return True, [{"id": "gemma", "type": "llm", "state": "not-loaded"}]
+
+    def fake_run(cmd, timeout):
+        if cmd[1] == "load":
+            loads.append(cmd)
+            time.sleep(0.2)      # a real load is slow; this is the window that raced
+            state["loaded"] = True
+        return True, ""
+
+    monkeypatch.setattr(llm_runtime, "_native_models", fake_native)
+    monkeypatch.setattr(llm_runtime, "_run", fake_run)
+
+    threads = [threading.Thread(target=llm_runtime.ensure_running, args=(cfg,)) for _ in range(4)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=10)
+
+    assert len(loads) == 1, f"{len(loads)} concurrent callers each loaded a copy"
+
+
+def test_duplicate_instances_can_be_collapsed(cfg, routes, monkeypatch):
+    """Cleans up after a version that stacked them. Instances of one model are named
+    "id", "id:2", "id:3"… so the base name is what identifies a duplicate."""
+    routes[NATIVE] = FakeResponse(native([
+        {"id": "google/gemma-3-4b", "type": "vlm", "state": "loaded"},
+        {"id": "google/gemma-3-4b:2", "type": "vlm", "state": "loaded"},
+        {"id": "google/gemma-3-4b:3", "type": "vlm", "state": "loaded"},
+        {"id": "other/model", "type": "llm", "state": "loaded"},
+        {"id": "nomic-embed", "type": "embeddings", "state": "loaded"},
+    ]))
+    unloaded = []
+    monkeypatch.setattr(llm_runtime, "_find_lms", lambda: __import__("pathlib").Path("/tmp/lms"))
+    monkeypatch.setattr(
+        llm_runtime, "_run", lambda cmd, timeout: (unloaded.append(cmd[2]), (True, ""))[1]
+    )
+
+    removed = llm_runtime.collapse_duplicate_instances(cfg)
+
+    assert removed == 2
+    assert unloaded == ["google/gemma-3-4b:2", "google/gemma-3-4b:3"]
+    # The first copy stays, and a genuinely different model is not touched.
+    assert "google/gemma-3-4b" not in unloaded
+    assert "other/model" not in unloaded
+
+
+def test_shutdown_cleans_up_a_model_we_loaded_into_someone_elses_server(monkeypatch, tmp_path):
+    """The case that left LM Studio open holding the model. The server was already up,
+    so "did we start the server" was false — but the engine is what put 3 GB in memory,
+    and declining to clean that up is how the app closed with LM Studio still loaded."""
+    calls, quit_called = [], {"n": 0}
+    monkeypatch.setattr(llm_runtime, "_find_lms", lambda: tmp_path / "lms")
+    monkeypatch.setattr(llm_runtime, "_run", lambda cmd, timeout: (calls.append(cmd[1:]), (True, ""))[1])
+    monkeypatch.setattr(llm_runtime, "_quit_app", lambda: quit_called.__setitem__("n", 1))
+
+    llm_runtime._we_started_it = False      # their server
+    llm_runtime._we_loaded_model = True     # our model in it
+    llm_runtime.shutdown(Config())
+
+    assert ["unload", "--all"] in calls, "the model we loaded must be released"
+    assert ["server", "stop"] not in calls, "their server is not ours to stop"
+    assert quit_called["n"] == 1
+
+
+def test_shutdown_still_touches_nothing_if_we_caused_neither(monkeypatch, tmp_path):
+    calls = []
+    monkeypatch.setattr(llm_runtime, "_find_lms", lambda: tmp_path / "lms")
+    monkeypatch.setattr(llm_runtime, "_run", lambda cmd, timeout: (calls.append(cmd), (True, ""))[1])
+    monkeypatch.setattr(llm_runtime, "_quit_app", lambda: calls.append(["quit"]))
+
+    llm_runtime._we_started_it = False
+    llm_runtime._we_loaded_model = False
+    llm_runtime.shutdown(Config())
+
+    assert calls == []
+    assert "already in use" in llm_runtime.status()

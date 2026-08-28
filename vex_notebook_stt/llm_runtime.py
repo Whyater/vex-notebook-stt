@@ -30,7 +30,21 @@ _LMS_CANDIDATES = (
 )
 
 _state_lock = threading.Lock()
+# Held for the whole of ensure_running, not just the state updates it makes.
+#
+# `lms load` starts a *new instance* of a model rather than reusing one, so two callers
+# that both look and both find nothing loaded will both load, and the copies stack:
+# ":2", ":3", and so on, each holding the model's full weight. Two things call this
+# concurrently — the engine's own startup and a refused Record press asking it to try
+# again — and on an 8 GB machine a handful of duplicates is the difference between
+# working and swapping.
+_load_lock = threading.RLock()
 _we_started_it = False
+# Whether we are the reason a model is resident. Tracked separately from the server:
+# LM Studio keeps its server up across launches for a lot of people, so "we started the
+# server" is often false even though the engine is what put 3 GB in memory, and using
+# it alone to decide whether to clean up means never cleaning up.
+_we_loaded_model = False
 _status = "not started"
 _loaded_model: str | None = None
 
@@ -148,6 +162,15 @@ def ensure_running(cfg: Config | None = None, preload: bool = True) -> None:
     global _we_started_it
     cfg = cfg or Config.load()
 
+    # Serialised: see _load_lock. Everything below can issue `lms load`, and two of
+    # these running at once is how duplicate instances appear.
+    with _load_lock:
+        _ensure_running_locked(cfg, preload)
+
+
+def _ensure_running_locked(cfg: Config, preload: bool) -> None:
+    global _we_started_it
+
     lms = _find_lms()
 
     if _server_answers(cfg):
@@ -187,7 +210,14 @@ def _preload_model(cfg: Config, lms: Path) -> None:
     LM Studio will JIT-load on demand anyway, so failure here costs latency, not
     function.
     """
-    global _loaded_model
+    global _loaded_model, _we_loaded_model
+
+    # Clear up copies left by an older engine, which loaded unconditionally on every
+    # startup. Someone who has been running this for a while can have several resident
+    # before they ever open the app, and nothing else will ever remove them.
+    dropped = collapse_duplicate_instances(cfg)
+    if dropped:
+        _set_status(f"released {dropped} duplicate model instance(s) left by an earlier run")
 
     already = loaded_chat_model(cfg)
     if already and not cfg.openai_compat_model:
@@ -218,33 +248,80 @@ def _preload_model(cfg: Config, lms: Path) -> None:
     settled = loaded_chat_model(cfg) if ok else None
     with _state_lock:
         _loaded_model = settled
+        _we_loaded_model = bool(settled)
     if settled:
         _set_status(f"running ({settled})")
     else:
         _set_status(f"running ({wanted} loads on first use)")
 
 
+def collapse_duplicate_instances(cfg: Config | None = None) -> int:
+    """Unload extra copies of the same model, keeping one. Returns how many went.
+
+    `lms load` starts a new instance every time rather than reusing an existing one, and
+    the engine used to call it on every startup with no check at all — so a copy
+    accumulated per launch. Found in the wild at eight copies of a 3 GB model on an 8 GB
+    machine, which leaves it swapping rather than working.
+
+    The check that prevents new duplicates is in _preload_model; this clears up any left
+    behind by a version that didn't have it.
+    """
+    cfg = cfg or Config.load()
+    lms = _find_lms()
+    if lms is None:
+        return 0
+
+    with _load_lock:
+        _is_lm_studio, models = _native_models(cfg)
+        loaded = [m for m in models
+                  if m.get("state") == "loaded" and m.get("type") in CHAT_MODEL_TYPES]
+        # Instances of one model are "name", "name:2", "name:3"… so the base name is
+        # what identifies duplicates of the same weights.
+        seen: set[str] = set()
+        extras = []
+        for model in loaded:
+            identifier = model.get("id") or ""
+            base = identifier.split(":")[0]
+            if base in seen:
+                extras.append(identifier)
+            else:
+                seen.add(base)
+
+        for identifier in extras:
+            _run([str(lms), "unload", identifier], timeout=60)
+        return len(extras)
+
+
 def shutdown(cfg: Config | None = None) -> None:
     """Release the model, stop the server, and close LM Studio.
 
-    In that order, and only when this engine started the local server. That condition
-    is the whole safety argument: if the server was already answering when we arrived,
-    someone else was using LM Studio for their own work and nothing here is touched.
+    The rule is: undo whatever *we* caused. Two things count, and the second one is the
+    reason this is not simply "did we start the server":
 
-    Note what is deliberately *not* used as the test — whether the LM Studio process was
-    already running. It nearly always is: LM Studio keeps a background service alive
-    across launches, so gating on the process meant the app was never actually closed
-    and the model stayed resident, holding gigabytes, long after the notebook app was
-    gone. Whether the *server* was up is the signal that distinguishes "someone is using
-    this" from "a daemon is idling".
+      * we started the local server, or
+      * we loaded a model into a server that was already up.
+
+    Gating on the server alone looked reasonable and was wrong in practice. LM Studio
+    keeps its server running across launches for a lot of setups, so the engine would
+    find it up, load 3 GB into it, and then decline to clean any of it up on the grounds
+    that the server "wasn't ours" — leaving LM Studio open with the model resident long
+    after the app that wanted it had gone. Observed exactly that: app closed, engine
+    exited, LM Studio still holding the model on an 8 GB machine.
+
+    If we caused neither, someone is using LM Studio for their own work and nothing here
+    is touched.
     """
-    global _we_started_it, _loaded_model
+    global _we_started_it, _loaded_model, _we_loaded_model
     cfg = cfg or Config.load()
     with _state_lock:
-        started_by_us = _we_started_it
+        started_server = _we_started_it
+        loaded_model = _we_loaded_model
         _we_started_it = False
+        _we_loaded_model = False
         _loaded_model = None
-    if not started_by_us:
+
+    if not (started_server or loaded_model):
+        _set_status("stopped (LM Studio untouched — it was already in use)")
         return
 
     lms = _find_lms()
@@ -252,7 +329,8 @@ def shutdown(cfg: Config | None = None) -> None:
         # Unload first. Stopping the server does not free the weights, and quitting
         # without unloading leaves LM Studio to reload them on next launch.
         _run([str(lms), "unload", "--all"], timeout=60)
-        _run([str(lms), "server", "stop"], timeout=30)
+        if started_server:
+            _run([str(lms), "server", "stop"], timeout=30)
 
     if getattr(cfg, "close_llm_on_exit", True):
         _quit_app()

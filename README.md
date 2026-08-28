@@ -196,9 +196,10 @@ you don't need to open it yourself. Closing the app reverses all three: the mode
 unloaded, the server is stopped, and LM Studio quits, so nothing is left holding a few
 gigabytes after you're done.
 
-If LM Studio's server was **already running** when the app started, none of that
-happens. That means you were using it for your own work, and it is left exactly as it
-was — model still loaded, server still up.
+The rule is that it undoes whatever it caused. If LM Studio's server was already up
+*and* already had a model loaded, you were using it for your own work and nothing is
+touched. If the engine loaded the model — which it does whenever nothing is loaded, even
+into a server that was already running — it releases it again on the way out.
 
 **Record is unavailable until a model is loaded.** This is deliberate. A session with no
 model still records and transcribes perfectly well, but its write-up falls back to the
@@ -543,9 +544,21 @@ The app retries on its own every few seconds. If it stays down, the reason is in
 installed, so run `./scripts/install_engine.sh`.
 
 **LM Studio stays open after quitting the app**
-The app only closes LM Studio when it was the one that started the server. If LM Studio
-is set to start its server on launch, the server is already up before the app arrives,
-so the app treats it as yours and leaves it alone.
+It's left alone only when you were already using it: server up *and* a model loaded
+before the app started. Otherwise the model is released and LM Studio is closed. Set
+`close_llm_on_exit false` if you'd rather it stayed open.
+
+**Several copies of the same model are loaded**
+An engine older than this one loaded a model on every startup without checking whether
+one was already resident, and LM Studio starts a *new instance* each time rather than
+reusing — so a copy accumulated per launch, named `model`, `model:2`, `model:3` and so
+on, each holding the full weight. On an 8 GB machine a few of those is the difference
+between working and swapping. The engine now refuses to load when one is already
+resident, and clears up any leftovers on startup. To do it by hand:
+
+```bash
+lms unload --all
+```
 
 **Recording captured nothing**
 Check the input device with `vex-notebook record devices`, and that no other app (Zoom,
