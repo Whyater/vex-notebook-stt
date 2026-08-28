@@ -15,7 +15,9 @@ from vex_notebook_stt.storage.db import Database
 
 @pytest.fixture
 def client(tmp_path, monkeypatch):
-    cfg = Config(db_path=str(tmp_path / "t.db"), live_preview=False)
+    # require_llm off: these cover the *other* reasons a start is refused, and the
+    # language-model gate runs first, so leaving it on would mask every one of them.
+    cfg = Config(db_path=str(tmp_path / "t.db"), live_preview=False, require_llm=False)
     monkeypatch.setattr(Config, "load", staticmethod(lambda path=None: cfg))
     from vex_notebook_stt import api
 

@@ -331,6 +331,41 @@ struct VoiceCondition: Identifiable, Hashable {
     ]
 }
 
+/// Whether a language model is actually loaded and able to write a draft.
+///
+/// "The server answered" is not the same thing: LM Studio lists every downloaded model
+/// on its OpenAI-compatible endpoint whether or not any of them is resident, so the
+/// engine inspects the load state through LM Studio's own API instead.
+struct LLMStatus: Codable {
+    let ready: Bool
+    let model: String?
+    /// loaded | loading | no_model | no_server | unknown
+    let state: String
+    let detail: String
+    let requiredToRecord: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case ready, model, state, detail
+        case requiredToRecord = "required_to_record"
+    }
+
+    static let unknown = LLMStatus(
+        ready: true, model: nil, state: "unknown", detail: "", requiredToRecord: false
+    )
+
+    var isLoading: Bool { state == "loading" }
+
+    /// Why the Record button is unavailable, phrased for a tooltip.
+    var blockReason: String? {
+        guard requiredToRecord, !ready else { return nil }
+        switch state {
+        case "loading": return "The language model is still loading…"
+        case "no_model": return "Load a chat model in LM Studio before recording"
+        default: return "Start LM Studio and load a chat model before recording"
+        }
+    }
+}
+
 struct EnrollmentStatus: Codable {
     let active: Bool
     let processing: Bool

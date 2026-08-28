@@ -41,6 +41,16 @@ class Config:
     # to re-run it: the only copy is already gone. Set to 0 to delete immediately.
     retain_audio_hours: float = 48.0
     autostart_llm: bool = True       # start LM Studio with the engine, stop it on exit
+    # Refuse to start recording until a chat model is actually loaded. A session
+    # recorded without one still transcribes, but its draft comes from the rule-based
+    # writer — which you only discover after the meeting is over. Set false if you
+    # deliberately run without a language model (see the -SkipLMStudio install option).
+    require_llm: bool = True
+    # Quit LM Studio when the notebook app closes, releasing the model and the several
+    # gigabytes it holds. Only ever applies when the engine started the local server
+    # itself: if the server was already up when we arrived, someone was using it and
+    # everything is left exactly as found.
+    close_llm_on_exit: bool = True
     # Show a running transcript while recording. This is a preview only — it is never
     # stored and never reaches the language model; the saved transcript is always
     # re-made from the complete audio afterwards. Turn it off on a slow machine: it

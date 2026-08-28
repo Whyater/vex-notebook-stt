@@ -22,6 +22,9 @@ final class AppStore {
 
     var recording: RecordingStatus = .idle
     var enrollment: EnrollmentStatus = .idle
+    /// Optimistic until the engine says otherwise, so the Record button isn't disabled
+    /// for the moment between launch and the first poll.
+    var llm: LLMStatus = .unknown
     var actionError: String?
     var isStopping = false
     var isStarting = false
@@ -137,7 +140,13 @@ final class AppStore {
         if let status = try? await APIClient.shared.enrollmentStatus() {
             enrollment = status
         }
+        if let status = try? await APIClient.shared.llmStatus() {
+            llm = status
+        }
     }
+
+    /// True when a draft could not be written, so recording would waste the session.
+    var recordingBlockedByLLM: Bool { llm.blockReason != nil }
 
     func loadDetail() async {
         guard let id = selectedSessionID else {

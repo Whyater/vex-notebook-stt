@@ -140,8 +140,17 @@ function renderRecordButton() {
       <span class="mono-time">${clock(secs)}</span> Stop</button>`;
     $("stop-btn").onclick = stopRecording;
   } else {
-    const off = state.enrollment.active ? "disabled" : "";
-    slot.innerHTML = `<button class="btn accent" id="rec-btn" ${off}>&#9679; Record</button>`;
+    // Blocked on the model as well as on enrolment: recording a session whose draft
+    // would silently come from the rule-based writer wastes the meeting, and you only
+    // find out once it's over.
+    const llmBlocked = state.llm && state.llm.required_to_record && !state.llm.ready;
+    const off = (state.enrollment.active || llmBlocked) ? "disabled" : "";
+    const why = llmBlocked
+      ? ` title="${esc(state.llm.state === "loading"
+          ? "The language model is still loading…"
+          : "Load a chat model in LM Studio before recording")}"`
+      : "";
+    slot.innerHTML = `<button class="btn accent" id="rec-btn" ${off}${why}>&#9679; Record</button>`;
     const b = $("rec-btn");
     if (b) b.onclick = () => newRecordingDialog();
   }

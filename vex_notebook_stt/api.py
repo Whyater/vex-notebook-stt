@@ -268,19 +268,16 @@ def deactivate_speaker(name: str):
 
 @app.get("/llm/status")
 def llm_status():
-    """What the draft writer will be: a local model, or the rule-based fallback."""
-    cfg = Config.load()
-    from .structuring.ollama_structurer import OllamaStructurer
-    from .structuring.openai_compat_structurer import OpenAICompatStructurer
+    """What the draft writer will be: a local model, or the rule-based fallback.
 
-    for candidate in (
-        OpenAICompatStructurer(url=cfg.openai_compat_url, model=cfg.openai_compat_model or None),
-        OllamaStructurer(url=cfg.ollama_url, model=cfg.ollama_model),
-    ):
-        if candidate.available():
-            return {"ready": True, "model": candidate.source.split(":", 1)[-1],
-                    "detail": llm_runtime.status()}
-    return {"ready": False, "model": None, "detail": llm_runtime.status()}
+    This used to answer from the structurer's `available()`, which only asks whether the
+    OpenAI-compatible endpoint lists a chat model — and LM Studio lists everything it has
+    downloaded whether or not any of it is loaded. It therefore reported "ready" with an
+    empty GPU. `readiness()` inspects the load state properly.
+    """
+    cfg = Config.load()
+    state = llm_runtime.readiness(cfg)
+    return {**state, "required_to_record": bool(getattr(cfg, "require_llm", False))}
 
 
 @app.get("/config")
@@ -318,10 +315,44 @@ def _cannot_start(message: str, code: str) -> JSONResponse:
     return JSONResponse(status_code=409, content={"detail": message, "code": code})
 
 
+LLM_NOT_READY = "llm_not_ready"
+
+_LLM_BLOCKED = {
+    "loading": (
+        "The language model is still loading. Give it a few seconds and press Record "
+        "again."
+    ),
+    "no_model": (
+        "No language model is loaded, so this session's write-up would come from the "
+        "rule-based writer instead. Open LM Studio and load a chat model, then press "
+        "Record again."
+    ),
+    "no_server": (
+        "LM Studio isn't running, so there's nothing to write the notebook draft. Open "
+        "it and load a chat model, then press Record again."
+    ),
+}
+
+
 @app.post("/recording/start")
 def recording_start(body: StartRecording):
     if live.enrollment.status()["active"]:
         return _cannot_start("Finish enrolling the voice first.", live.ENROLLMENT_ACTIVE)
+
+    # Checked before the microphone opens. A build session can't be re-run, and finding
+    # out afterwards that the draft was rule-based is the expensive way to learn the
+    # model was never loaded.
+    cfg = Config.load()
+    if getattr(cfg, "require_llm", False):
+        state = llm_runtime.readiness(cfg)
+        if not state["ready"]:
+            message = _LLM_BLOCKED.get(state["state"], _LLM_BLOCKED["no_server"])
+            if cfg.autostart_llm and state["state"] != "loading":
+                # It should have come up on its own; say so rather than leaving the
+                # user to wonder whether they were meant to start it by hand.
+                llm_runtime.ensure_running_async(cfg)
+                message += " (Trying to start it now.)"
+            return _cannot_start(message, LLM_NOT_READY)
     try:
         return live.controller.start(body.title, Config.load())
     except live.CannotStart as exc:

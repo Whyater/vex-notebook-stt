@@ -158,6 +158,30 @@ To turn it off (worth doing on an older machine, since it costs CPU while record
 vex-notebook config set live_preview false
 ```
 
+### The language model
+
+The app starts LM Studio for you, brings its local server up, and loads a chat model —
+you don't need to open it yourself. Closing the app reverses all three: the model is
+unloaded, the server is stopped, and LM Studio quits, so nothing is left holding a few
+gigabytes after you're done.
+
+If LM Studio's server was **already running** when the app started, none of that
+happens. That means you were using it for your own work, and it is left exactly as it
+was — model still loaded, server still up.
+
+**Record is unavailable until a model is loaded.** This is deliberate. A session with no
+model still records and transcribes perfectly well, but its write-up falls back to the
+rule-based structurer, which groups sentences by keyword and needs real editing — and you
+would only find that out after the meeting, when it's too late to run it again. The
+button says why it's disabled, and re-enables itself once the model finishes loading
+(about twenty seconds from cold).
+
+To record without a language model on purpose:
+
+```bash
+vex-notebook config set require_llm false
+```
+
 ### Enrolling voices
 
 Transcripts say "Unknown" until the app knows who's who. Go to **File ▸ Enroll a Voice**
@@ -353,6 +377,8 @@ vex-notebook config set stt_model small.en
 | `speaker_match_threshold` | How similar a voice must be to be named; lower names more, higher says "Unknown" more |
 | `retain_audio_hours` | Hours to keep raw audio; `0` deletes it after transcription |
 | `autostart_llm` | Whether the app starts LM Studio for you |
+| `close_llm_on_exit` | Quit LM Studio when the app closes, freeing the model's memory |
+| `require_llm` | Refuse to record until a chat model is actually loaded |
 | `live_preview` | Show the running transcript while recording |
 | `live_preview_model` | Whisper size used for that preview only — smaller is better here |
 | `openai_compat_url` | LM Studio endpoint |

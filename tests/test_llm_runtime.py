@@ -8,18 +8,72 @@ from vex_notebook_stt.config import Config
 @pytest.fixture(autouse=True)
 def reset_state(monkeypatch):
     monkeypatch.setattr(llm_runtime, "_we_started_it", False)
+
     monkeypatch.setattr(llm_runtime, "_status", "not started")
+    # Hermetic: checking the load state means a real HTTP call, and without this the
+    # suite quietly reports on whatever LM Studio happens to be doing on this machine.
+    import requests
+
+    def no_network(*_a, **_kw):
+        raise OSError("no network in tests")
+
+    monkeypatch.setattr(requests, "get", no_network)
+    monkeypatch.setattr(llm_runtime, "_quit_app", lambda: None)
 
 
-def test_does_nothing_when_a_server_is_already_answering(monkeypatch):
+def loaded(models):
+    """Stand in for LM Studio's native API, which is what reports load state."""
+    return lambda cfg, timeout=2.0: (True, models)
+
+
+def test_leaves_an_existing_server_alone_when_a_model_is_already_loaded(monkeypatch):
     monkeypatch.setattr(llm_runtime, "_server_answers", lambda cfg, timeout=2.0: True)
+    monkeypatch.setattr(llm_runtime, "_find_lms", lambda: __import__("pathlib").Path("/tmp/lms"))
+    monkeypatch.setattr(
+        llm_runtime, "_native_models", loaded([{"id": "gemma", "type": "llm", "state": "loaded"}])
+    )
     monkeypatch.setattr(
         llm_runtime, "_run", lambda *a, **k: pytest.fail("must not touch an existing server")
     )
 
     llm_runtime.ensure_running(Config())
 
-    assert llm_runtime.status() == "already running"
+    assert llm_runtime.status() == "running (gemma)"
+
+
+def test_loads_a_model_when_the_server_is_up_but_holding_nothing(monkeypatch):
+    """The gap this closes: "already running" used to end the story, so a server that
+    was up with an empty GPU never got a model and the first draft fell back to the
+    rule-based writer with no warning."""
+    monkeypatch.setattr(llm_runtime, "_server_answers", lambda cfg, timeout=2.0: True)
+    monkeypatch.setattr(llm_runtime, "_find_lms", lambda: __import__("pathlib").Path("/tmp/lms"))
+
+    states = iter([
+        (True, [{"id": "gemma", "type": "llm", "state": "not-loaded"}]),   # before
+        (True, [{"id": "gemma", "type": "llm", "state": "loaded"}]),       # after
+    ])
+    monkeypatch.setattr(llm_runtime, "_native_models", lambda cfg, timeout=2.0: next(states))
+
+    class Models:
+        status_code = 200
+
+        @staticmethod
+        def json():
+            return {"data": [{"id": "gemma"}]}
+
+    import requests
+
+    monkeypatch.setattr(requests, "get", lambda *a, **k: Models())
+
+    calls = []
+    monkeypatch.setattr(
+        llm_runtime, "_run", lambda cmd, timeout: (calls.append(cmd[1:]), (True, ""))[1]
+    )
+
+    llm_runtime.ensure_running(Config())
+
+    assert ["load", "gemma", "--yes"] in calls
+    assert llm_runtime.status() == "running (gemma)"
 
 
 def test_reports_clearly_when_lm_studio_is_missing(monkeypatch):
@@ -34,6 +88,7 @@ def test_reports_clearly_when_lm_studio_is_missing(monkeypatch):
 def test_shutdown_leaves_a_server_we_did_not_start(monkeypatch):
     """The user may be running LM Studio for their own work — don't kill it."""
     monkeypatch.setattr(llm_runtime, "_server_answers", lambda cfg, timeout=2.0: True)
+    monkeypatch.setattr(llm_runtime, "_find_lms", lambda: None)
     llm_runtime.ensure_running(Config())
 
     calls = []

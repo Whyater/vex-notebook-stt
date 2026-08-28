@@ -111,6 +111,10 @@ actor APIClient {
         try await get("sessions")
     }
 
+    func llmStatus() async throws -> LLMStatus {
+        try await get("llm/status")
+    }
+
     func sessionDetail(id: Int) async throws -> SessionDetail {
         try await get("sessions/\(id)")
     }

@@ -34,7 +34,8 @@ struct VexNotebookApp: App {
                 }
                 .keyboardShortcut("n", modifiers: .command)
                 .disabled(store.recording.isBusy || store.enrollment.active
-                          || store.enrollment.processing || !store.engineOnline)
+                          || store.enrollment.processing || !store.engineOnline
+                          || store.recordingBlockedByLLM)
 
                 Button("Enroll a Voice…") {
                     NotificationCenter.default.post(name: .enrollVoiceRequested, object: nil)
@@ -217,6 +218,10 @@ private struct RecordControl: View {
             .help("Stop recording and build the notebook draft")
         } else if store.recording.isProcessing {
             busy("Processing…")
+        } else if store.llm.isLoading && store.llm.requiredToRecord {
+            // Autostart is still bringing the model up. Saying so beats a disabled
+            // button with no explanation, and it resolves itself within seconds.
+            busy("Loading model…")
         } else {
             Button(action: onStart) {
                 Label("Record", systemImage: "record.circle")
@@ -225,8 +230,12 @@ private struct RecordControl: View {
                     .labelStyle(.titleAndIcon)
             }
             .buttonStyle(.borderedProminent)
-            .disabled(!store.engineOnline || store.enrollment.active)
-            .help("Start recording a build session")
+            // Also gated on the language model: a session recorded without one still
+            // transcribes, but its write-up silently comes from the rule-based writer,
+            // and a build session can't be re-run once everyone has gone home.
+            .disabled(!store.engineOnline || store.enrollment.active
+                      || store.recordingBlockedByLLM)
+            .help(store.llm.blockReason ?? "Start recording a build session")
         }
     }
 
